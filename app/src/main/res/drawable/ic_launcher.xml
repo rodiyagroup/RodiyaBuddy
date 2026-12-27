@@ -1,0 +1,47 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Warm Cream Background -->
+    <path
+        android:fillColor="#FBF0D9"
+        android:pathData="M24,0 L84,0 Q108,0 108,24 L108,84 Q108,108 84,108 L24,108 Q0,108 0,84 L0,24 Q0,0 24,0 Z" />
+
+    <!-- Subtle Outer Border -->
+    <path
+        android:strokeColor="#8B5E34"
+        android:strokeWidth="3"
+        android:fillColor="#00000000"
+        android:pathData="M24,4 L84,4 Q104,4 104,24 L104,84 Q104,104 84,104 L24,104 Q4,104 4,84 L4,24 Q4,4 24,4 Z" />
+
+    <!-- Open Book -->
+    <path
+        android:fillColor="#FFFDF8"
+        android:strokeColor="#8B5E34"
+        android:strokeWidth="3.2"
+        android:strokeLineJoin="round"
+        android:pathData="M54,36 C44,30 30,30 20,36 L20,74 C30,68 44,68 54,74 C64,68 78,68 88,74 L88,36 C78,30 64,30 54,36 Z" />
+
+    <!-- Center Spine -->
+    <path
+        android:strokeColor="#8B5E34"
+        android:strokeWidth="2.8"
+        android:pathData="M54,36 L54,74" />
+
+    <!-- P2P Nodes -->
+    <path
+        android:fillColor="#3A7243"
+        android:pathData="M54,19 m-4,0 a4,4 0 1,0 8,0 a4,4 0 1,0 -8,0" />
+    <path
+        android:fillColor="#8B5E34"
+        android:pathData="M37,25 m-3,0 a3,3 0 1,0 6,0 a3,3 0 1,0 -6,0" />
+    <path
+        android:fillColor="#8B5E34"
+        android:pathData="M71,25 m-3,0 a3,3 0 1,0 6,0 a3,3 0 1,0 -6,0" />
+    <path
+        android:strokeColor="#3A7243"
+        android:strokeWidth="1.8"
+        android:pathData="M39.5,24 L50.5,20 M68.5,24 L57.5,20" />
+</vector>

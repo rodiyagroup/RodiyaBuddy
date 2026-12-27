@@ -34,7 +34,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var p2p: P2PSyncManager
 
     private val themeNames = listOf("Cream", "Sepia", "Mint", "Dark")
-    private var currentScreen = "HOME" // HOME, PILLAR, READER, SYNC, PROFILES
+    private var currentScreen = "SPLASH" // SPLASH, HOME, PILLAR, READER, SYNC, PROFILES
 
     private var selectedPillarName = ""
     private var selectedBookFileName = ""
@@ -65,6 +65,13 @@ class MainActivity : AppCompatActivity() {
         dictionary = OfflineDictionary(this)
         p2p = P2PSyncManager(this)
         renderUI()
+
+        scrollHandler.postDelayed({
+            if (currentScreen == "SPLASH") {
+                currentScreen = "HOME"
+                renderUI()
+            }
+        }, 1400)
     }
 
     override fun onDestroy() {
@@ -155,6 +162,13 @@ class MainActivity : AppCompatActivity() {
             )
         }
 
+        // --- FULL SCREEN PERSONALIZED SPLASH ---
+        if (currentScreen == "SPLASH") {
+            buildSplashScreen(outer, c)
+            setContentView(outer)
+            return
+        }
+
         // --- STICKY TOP BAR ---
         val topBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -237,6 +251,82 @@ class MainActivity : AppCompatActivity() {
         scrollView.addView(body)
         outer.addView(scrollView)
         setContentView(outer)
+    }
+
+    // ================= SPLASH / WELCOME SCREEN =================
+    private fun buildSplashScreen(root: LinearLayout, c: Map<String, String>) {
+        val cardHex = c["card"]!!
+        val strokeHex = c["stroke"]!!
+        val textMainHex = c["textMain"]!!
+        val textSubHex = c["textSub"]!!
+        val accentHex = c["accent"]!!
+
+        val profile = storage.getActiveProfile()
+
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            setPadding(48, 48, 48, 48)
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+            setOnClickListener {
+                currentScreen = "HOME"
+                renderUI()
+            }
+        }
+
+        // Minimalist Code-drawn Logo Badge
+        val logoBox = LinearLayout(this).apply {
+            gravity = Gravity.CENTER
+            background = roundedBg(cardHex, 48f, accentHex)
+            layoutParams = LinearLayout.LayoutParams(220, 220).apply { bottomMargin = 36 }
+        }
+        logoBox.addView(TextView(this).apply {
+            text = "📖\nR"
+            textSize = 36f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(Color.parseColor(accentHex))
+            gravity = Gravity.CENTER
+            setLineSpacing(-18f, 1.0f)
+        })
+        container.addView(logoBox)
+
+        container.addView(TextView(this).apply {
+            text = "RodiyaBuddy"
+            textSize = 28f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(Color.parseColor(textMainHex))
+            gravity = Gravity.CENTER
+            setPadding(0, 0, 0, 12)
+        })
+
+        container.addView(TextView(this).apply {
+            text = "Welcome, ${profile.name}"
+            textSize = 18f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(Color.parseColor(accentHex))
+            gravity = Gravity.CENTER
+            setPadding(0, 0, 0, 14)
+        })
+
+        container.addView(TextView(this).apply {
+            text = "Level ${profile.level} • 🔥 ${profile.streakDays}d streak"
+            textSize = 12f
+            setTextColor(Color.parseColor(textSubHex))
+            setPadding(24, 10, 24, 10)
+            background = roundedBg(cardHex, 30f, strokeHex)
+        })
+
+        container.addView(TextView(this).apply {
+            text = "Tap anywhere to start"
+            textSize = 11f
+            setTextColor(Color.parseColor(textSubHex))
+            setPadding(0, 48, 0, 0)
+        })
+
+        root.addView(container)
     }
 
     // ================= HOME SCREEN =================
@@ -353,10 +443,11 @@ class MainActivity : AppCompatActivity() {
                 ViewGroup.LayoutParams.WRAP_CONTENT
             ).apply { bottomMargin = 24 }
         }
-        actionsRow.addView(createActionChip("＋ Import", ".txt / .md", cardHex, accentHex, textSubHex) {
+        actionsRow.addView(createActionChip("＋ Import", "TXT/EPUB/PDF", cardHex, accentHex, textSubHex) {
             val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
                 addCategory(Intent.CATEGORY_OPENABLE)
-                type = "text/*"
+                type = "*/*"
+                putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("text/*", "application/pdf", "application/epub+zip"))
             }
             startActivityForResult(intent, PICK_BOOK_CODE)
         })
@@ -689,7 +780,7 @@ class MainActivity : AppCompatActivity() {
                 storage.addBookToProfile(profile.id, fileName, content, pillar, hash, status)
                 runOnUiThread {
                     syncStatusText = "Received: $fileName"
-                    Toast.makeText(this, "Book received: $fileName", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(this@MainActivity, "Book received: $fileName", Toast.LENGTH_SHORT).show()
                     renderUI()
                 }
             }
@@ -886,18 +977,59 @@ class MainActivity : AppCompatActivity() {
                 startActivityForResult(intent, PICK_RESTORE_CODE)
             }
         })
+
+        // Admin Mode Setup (Local Token Only)
+        val hasAdminToken = getSharedPreferences("RodiyaAdmin", MODE_PRIVATE).getString("gh_token", "")?.isNotEmpty() == true
+        root.addView(TextView(this).apply {
+            text = if (hasAdminToken) "🛡 Admin Mode: Active (Tap to manage)" else "🛡 Admin Mode (GitHub Token)"
+            textSize = 13f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(Color.parseColor(if (hasAdminToken) accentHex else textMainHex))
+            gravity = Gravity.CENTER
+            setPadding(0, 20, 0, 20)
+            background = roundedBg(cardHex, 20f, if (hasAdminToken) accentHex else strokeHex)
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = 16 }
+            setOnClickListener {
+                val input = EditText(this@MainActivity).apply {
+                    hint = "Paste GitHub Fine-Grained Token"
+                }
+                AlertDialog.Builder(this@MainActivity)
+                    .setTitle("Admin Setup (Only This Device)")
+                    .setMessage("Yeh token sirf is phone mein locally save hoga. Code mein nahi jayega.")
+                    .setView(input)
+                    .setPositiveButton("Save Token") { _, _ ->
+                        val token = input.text.toString().trim()
+                        if (token.isNotEmpty()) {
+                            getSharedPreferences("RodiyaAdmin", MODE_PRIVATE)
+                                .edit().putString("gh_token", token).apply()
+                            Toast.makeText(this@MainActivity, "Admin Mode Enabled!", Toast.LENGTH_SHORT).show()
+                            renderUI()
+                        }
+                    }
+                    .setNegativeButton("Clear Token") { _, _ ->
+                        getSharedPreferences("RodiyaAdmin", MODE_PRIVATE)
+                            .edit().remove("gh_token").apply()
+                        Toast.makeText(this@MainActivity, "Admin Mode Cleared", Toast.LENGTH_SHORT).show()
+                        renderUI()
+                    }
+                    .show()
+            }
+        })
     }
 
     // ================= DIALOGS =================
     private fun showDictionaryDialog() {
-        val input = EditText(this).apply { hint = "Type English word (e.g. focus, wisdom)" }
-        AlertDialog.Builder(this)
+        val input = EditText(this@MainActivity).apply { hint = "Type English word (e.g. focus, wisdom)" }
+        AlertDialog.Builder(this@MainActivity)
             .setTitle("Offline Dictionary")
             .setView(input)
             .setPositiveButton("Search") { _, _ ->
                 val word = input.text.toString()
                 val meaning = dictionary.lookup(word)
-                AlertDialog.Builder(this)
+                AlertDialog.Builder(this@MainActivity)
                     .setTitle(word.ifBlank { "Dictionary" })
                     .setMessage(meaning)
                     .setPositiveButton("OK", null)
@@ -909,7 +1041,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun showRatingDialog() {
         val ratings = arrayOf("⭐ 1 Star", "⭐⭐ 2 Stars", "⭐⭐⭐ 3 Stars", "⭐⭐⭐⭐ 4 Stars", "⭐⭐⭐⭐⭐ 5 Stars")
-        AlertDialog.Builder(this)
+        AlertDialog.Builder(this@MainActivity)
             .setTitle("Rate this Book (+50 XP)")
             .setItems(ratings) { _, which ->
                 val stars = which + 1
@@ -931,7 +1063,7 @@ class MainActivity : AppCompatActivity() {
                 }
                 stopAutoScroll()
                 readerStartTime = 0L
-                Toast.makeText(this, "Rated $stars★ • +50 XP earned!", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this@MainActivity, "Rated $stars★ • +50 XP earned!", Toast.LENGTH_SHORT).show()
                 currentScreen = "HOME"
                 renderUI()
             }
@@ -947,19 +1079,46 @@ class MainActivity : AppCompatActivity() {
         val uri: Uri = data?.data ?: return
 
         try {
-            val content = contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() } ?: ""
-            if (requestCode == PICK_BOOK_CODE && content.isNotBlank()) {
+            if (requestCode == PICK_BOOK_CODE) {
                 val fileName = getFileName(uri) ?: "Book_${System.currentTimeMillis()}.txt"
+                val lower = fileName.lowercase()
                 val profile = storage.getActiveProfile()
-                val hash = p2p.sha256(content)
-                storage.addBookToProfile(profile.id, fileName, content, "Imported", hash, "approved")
-                Toast.makeText(this, "Book saved to ${profile.name} library!", Toast.LENGTH_SHORT).show()
-                renderUI()
-            } else if (requestCode == PICK_RESTORE_CODE && content.isNotBlank()) {
-                val ok = storage.restoreAllProfilesFromRodiya(content)
-                Toast.makeText(this, if (ok) "All profiles restored!" else "Invalid .rodiya file", Toast.LENGTH_LONG).show()
-                currentScreen = "HOME"
-                renderUI()
+
+                when {
+                    lower.endsWith(".epub") -> {
+                        val text = BookParser.extractEpubText(this, uri)
+                        val hash = p2p.sha256(text)
+                        storage.addBookToProfile(profile.id, fileName, text, "EPUB", hash, "approved")
+                        Toast.makeText(this, "EPUB saved to ${profile.name} library!", Toast.LENGTH_SHORT).show()
+                        renderUI()
+                    }
+                    lower.endsWith(".pdf") -> {
+                        val destDir = storage.getProfileBooksDir(profile.id)
+                        val saved = BookParser.copyPdfToProfile(this, uri, destDir, fileName)
+                        if (saved != null) {
+                            storage.addBookToProfile(profile.id, fileName, "PDF_FILE:${saved.absolutePath}", "PDF", p2p.sha256(fileName), "approved")
+                            Toast.makeText(this, "PDF saved! Tap to open.", Toast.LENGTH_SHORT).show()
+                            renderUI()
+                        }
+                    }
+                    else -> {
+                        val content = contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() } ?: ""
+                        if (content.isNotBlank()) {
+                            val hash = p2p.sha256(content)
+                            storage.addBookToProfile(profile.id, fileName, content, "Imported", hash, "approved")
+                            Toast.makeText(this, "Book saved to ${profile.name} library!", Toast.LENGTH_SHORT).show()
+                            renderUI()
+                        }
+                    }
+                }
+            } else if (requestCode == PICK_RESTORE_CODE) {
+                val content = contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() } ?: ""
+                if (content.isNotBlank()) {
+                    val ok = storage.restoreAllProfilesFromRodiya(content)
+                    Toast.makeText(this, if (ok) "All profiles restored!" else "Invalid .rodiya file", Toast.LENGTH_LONG).show()
+                    currentScreen = "HOME"
+                    renderUI()
+                }
             }
         } catch (e: Exception) {
             Toast.makeText(this, "File error: ${e.message}", Toast.LENGTH_SHORT).show()
