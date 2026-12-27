@@ -5,11 +5,10 @@ import org.libtorrent4j.SessionManager
 import org.libtorrent4j.SessionParams
 import org.libtorrent4j.SettingsPack
 import org.libtorrent4j.TorrentInfo
-import org.libtorrent4j.swig.create_torrent
-import org.libtorrent4j.swig.file_storage
-import org.libtorrent4j.swig.libtorrent
 import org.libtorrent4j.swig.settings_pack
+import java.io.ByteArrayOutputStream
 import java.io.File
+import java.security.MessageDigest
 
 class TorrentNodeManager(private val context: Context) {
 
@@ -51,7 +50,7 @@ class TorrentNodeManager(private val context: Context) {
         }.start()
     }
 
-    // 2. Online Node OFF — Band karna (Zero background data)
+    // 2. Online Node OFF
     fun stopNode(onStatus: (String) -> Unit) {
         Thread {
             try {
@@ -64,27 +63,18 @@ class TorrentNodeManager(private val context: Context) {
 
     fun isRunning(): Boolean = isNodeRunning
 
-    // 3. Kisi local book file ka asli Magnet Link aur .torrent banana (GitHub par file nahi, sirf ye link jayega)
+    // 3. Standard BitTorrent v1 .torrent aur Magnet Link banana
     fun createMagnetForFile(bookFile: File, onResult: (magnetUri: String, infoHash: String) -> Unit) {
         Thread {
             try {
-                val fs = file_storage()
-                libtorrent.add_files(fs, bookFile.absolutePath)
-                val ct = create_torrent(fs)
-                libtorrent.set_piece_hashes(ct, bookFile.parent ?: bookFile.absolutePath)
-
-                val entry = ct.generate()
-                val torrentBytes = libtorrent.bencode(entry)
+                val torrentBytes = buildSingleFileTorrent(bookFile)
                 val outTorrent = File(torrentsDir, "${bookFile.nameWithoutExtension}.torrent")
-                outTorrent.writeBytes(torrentBytes.let { vec ->
-                    ByteArray(vec.size().toInt()) { i -> vec.get(i) }
-                })
+                outTorrent.writeBytes(torrentBytes)
 
                 val ti = TorrentInfo(outTorrent)
                 val magnet = ti.makeMagnetUri()
                 val hash = ti.infoHash().toHex()
 
-                // Banane ke turant baad seeding start
                 if (isNodeRunning) {
                     session.download(ti, bookFile.parentFile ?: torrentsDir)
                 }
@@ -104,11 +94,68 @@ class TorrentNodeManager(private val context: Context) {
         Thread {
             try {
                 if (!saveDir.exists()) saveDir.mkdirs()
-                session.download(magnetUri, saveDir)
-                onStatus("Downloading via DHT Nodes...")
+                onStatus("Fetching metadata from DHT Nodes...")
+                val data = session.fetchMagnet(magnetUri, 30, saveDir)
+                if (data != null && data.isNotEmpty()) {
+                    val ti = TorrentInfo.bdecode(data)
+                    session.download(ti, saveDir)
+                    onStatus("Downloading via DHT Nodes...")
+                } else {
+                    onStatus("DHT metadata timeout — koi seeder online nahi mila")
+                }
             } catch (e: Exception) {
                 onStatus("Download Error: ${e.message}")
             }
         }.start()
+    }
+
+    // Pure Kotlin single-file BitTorrent v1 Bencode generator
+    private fun buildSingleFileTorrent(file: File): ByteArray {
+        val pieceLength = 262144 // 256 KB
+        val fileBytes = file.readBytes()
+        val sha1 = MessageDigest.getInstance("SHA-1")
+        val piecesOut = ByteArrayOutputStream()
+
+        var offset = 0
+        while (offset < fileBytes.size) {
+            val len = minOf(pieceLength, fileBytes.size - offset)
+            sha1.reset()
+            sha1.update(fileBytes, offset, len)
+            piecesOut.write(sha1.digest())
+            offset += len
+        }
+        val piecesBytes = piecesOut.toByteArray()
+
+        val nameBytes = file.name.toByteArray(Charsets.UTF_8)
+        val out = ByteArrayOutputStream()
+
+        fun writeString(s: String) {
+            val b = s.toByteArray(Charsets.UTF_8)
+            out.write("${b.size}:".toByteArray(Charsets.UTF_8))
+            out.write(b)
+        }
+
+        // Bencoded root dict: { "info": { "length", "name", "piece length", "pieces" } }
+        out.write('d'.code)
+        writeString("info")
+        out.write('d'.code)
+
+        writeString("length")
+        out.write("i${fileBytes.size}e".toByteArray(Charsets.UTF_8))
+
+        writeString("name")
+        out.write("${nameBytes.size}:".toByteArray(Charsets.UTF_8))
+        out.write(nameBytes)
+
+        writeString("piece length")
+        out.write("i${pieceLength}e".toByteArray(Charsets.UTF_8))
+
+        writeString("pieces")
+        out.write("${piecesBytes.size}:".toByteArray(Charsets.UTF_8))
+        out.write(piecesBytes)
+
+        out.write('e'.code) // end info dict
+        out.write('e'.code) // end root dict
+        return out.toByteArray()
     }
 }

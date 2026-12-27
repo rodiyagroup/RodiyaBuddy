@@ -44,5 +44,48 @@ class OfflineDictionary(context: Context) {
         prefs.edit().putString("user_words", user.toString()).apply()
     }
 
+    fun importFromText(rawContent: String): Int {
+        val trimmed = rawContent.trim()
+        if (trimmed.isEmpty()) return 0
+        val user = getUserWords()
+        var added = 0
+
+        if (trimmed.startsWith("{")) {
+            try {
+                val obj = JSONObject(trimmed)
+                val keys = obj.keys()
+                while (keys.hasNext()) {
+                    val k = keys.next().trim().lowercase()
+                    val v = obj.optString(k, "").trim()
+                    if (k.isNotEmpty() && v.isNotEmpty()) {
+                        user.put(k, v)
+                        added++
+                    }
+                }
+            } catch (_: Exception) {}
+        } else {
+            trimmed.lineSequence().forEach { line ->
+                val clean = line.trim()
+                val sep = when {
+                    clean.contains("=") -> "="
+                    clean.contains(":") -> ":"
+                    clean.contains("\t") -> "\t"
+                    else -> ""
+                }
+                if (sep.isNotEmpty()) {
+                    val parts = clean.split(sep, limit = 2)
+                    val k = parts[0].trim().lowercase()
+                    val v = parts[1].trim()
+                    if (k.isNotEmpty() && v.isNotEmpty()) {
+                        user.put(k, v)
+                        added++
+                    }
+                }
+            }
+        }
+        prefs.edit().putString("user_words", user.toString()).apply()
+        return added
+    }
+
     fun totalWords(): Int = builtIn.size + getUserWords().length()
 }
