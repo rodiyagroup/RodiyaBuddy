@@ -22,6 +22,7 @@ import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
+import org.json.JSONArray
 import org.json.JSONObject
 
 class MainActivity : AppCompatActivity() {
@@ -34,7 +35,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var p2p: P2PSyncManager
 
     private val themeNames = listOf("Cream", "Sepia", "Mint", "Dark")
-    private var currentScreen = "SPLASH" // SPLASH, HOME, PILLAR, READER, SYNC, PROFILES
+    private var currentScreen = "SPLASH" // SPLASH, HOME, PILLAR, READER, SYNC, PROFILES, ONLINE
 
     private var selectedPillarName = ""
     private var selectedBookFileName = ""
@@ -44,7 +45,7 @@ class MainActivity : AppCompatActivity() {
 
     // Auto-scroll state
     private var isAutoScrolling = false
-    private var autoScrollSpeed = 2 // pixels per tick
+    private var autoScrollSpeed = 2
     private val scrollHandler = Handler(Looper.getMainLooper())
     private var activeScrollView: ScrollView? = null
     private val autoScrollRunnable = object : Runnable {
@@ -58,6 +59,12 @@ class MainActivity : AppCompatActivity() {
 
     // P2P UI status
     private var syncStatusText = "Ready for offline P2P sync"
+
+    // Online Decentralized Sync & Admin state
+    private var onlineStatusText = "Tap 'Refresh' to load online library"
+    private var onlineIndexJson: JSONObject? = null
+    private var onlineIndexSha = ""
+    private var onlineBooks: List<OnlineBookEntry> = emptyList()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -94,7 +101,7 @@ class MainActivity : AppCompatActivity() {
                 currentScreen = if (selectedPillarName.isNotEmpty()) "PILLAR" else "HOME"
                 renderUI()
             }
-            "PILLAR", "SYNC", "PROFILES" -> {
+            "PILLAR", "SYNC", "PROFILES", "ONLINE" -> {
                 currentScreen = "HOME"
                 renderUI()
             }
@@ -162,14 +169,12 @@ class MainActivity : AppCompatActivity() {
             )
         }
 
-        // --- FULL SCREEN PERSONALIZED SPLASH ---
         if (currentScreen == "SPLASH") {
             buildSplashScreen(outer, c)
             setContentView(outer)
             return
         }
 
-        // --- STICKY TOP BAR ---
         val topBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -194,6 +199,7 @@ class MainActivity : AppCompatActivity() {
                 "READER" -> selectedBookTitle
                 "SYNC" -> "P2P Nearby Sync"
                 "PROFILES" -> "Profiles & Backup"
+                "ONLINE" -> "Online Library"
                 else -> "RodiyaBuddy"
             }
             textSize = if (currentScreen == "HOME") 21f else 17f
@@ -246,6 +252,7 @@ class MainActivity : AppCompatActivity() {
             "READER" -> buildReaderScreen(body, c)
             "SYNC" -> buildSyncScreen(body, c)
             "PROFILES" -> buildProfilesScreen(body, c)
+            "ONLINE" -> buildOnlineScreen(body, c)
         }
 
         scrollView.addView(body)
@@ -277,7 +284,6 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        // Minimalist Code-drawn Logo Badge
         val logoBox = LinearLayout(this).apply {
             gravity = Gravity.CENTER
             background = roundedBg(cardHex, 48f, accentHex)
@@ -341,7 +347,6 @@ class MainActivity : AppCompatActivity() {
         val profile = storage.getActiveProfile()
         val books = storage.getBooksForProfile(profile.id)
 
-        // Profile Card (Tap to open Profiles & Backup)
         val profileCard = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(34, 30, 34, 30)
@@ -434,14 +439,13 @@ class MainActivity : AppCompatActivity() {
         profileCard.addView(statsRow)
         root.addView(profileCard)
 
-        // Quick Actions Row: Import Book | P2P Sync | Dictionary
         val actionsRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             weightSum = 3f
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = 24 }
+            ).apply { bottomMargin = 16 }
         }
         actionsRow.addView(createActionChip("＋ Import", "TXT/EPUB/PDF", cardHex, accentHex, textSubHex) {
             val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
@@ -460,7 +464,25 @@ class MainActivity : AppCompatActivity() {
         })
         root.addView(actionsRow)
 
-        // Active Profile's Private Library
+        // Online Decentralized Library button on Home Screen
+        root.addView(TextView(this).apply {
+            text = "🌐 Online Decentralized Library"
+            textSize = 14f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(Color.WHITE)
+            gravity = Gravity.CENTER
+            setPadding(0, 22, 0, 22)
+            background = roundedBg(accentHex, 22f, accentHex)
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = 22 }
+            setOnClickListener {
+                currentScreen = "ONLINE"
+                renderUI()
+            }
+        })
+
         if (books.isNotEmpty()) {
             root.addView(TextView(this).apply {
                 text = "${profile.name} Library (Top Rated)"
@@ -527,7 +549,6 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        // 8 Core Pillars
         root.addView(TextView(this).apply {
             text = "Explore 8 Pillars"
             textSize = 16f
@@ -639,7 +660,6 @@ class MainActivity : AppCompatActivity() {
         val textMainHex = c["textMain"]!!
         val accentHex = c["accent"]!!
 
-        // Row 1: 4 Theme Swatches + Font Size
         val controls = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -673,7 +693,6 @@ class MainActivity : AppCompatActivity() {
         })
         root.addView(controls)
 
-        // Row 2: Auto-Scroll + Offline Dictionary
         val toolRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = 20 }
@@ -710,7 +729,6 @@ class MainActivity : AppCompatActivity() {
         })
         root.addView(toolRow)
 
-        // Reading Paper
         val paper = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(36, 36, 36, 44)
@@ -725,7 +743,6 @@ class MainActivity : AppCompatActivity() {
         })
         root.addView(paper)
 
-        // Finish + Rate Book (+50 XP)
         root.addView(TextView(this).apply {
             text = "✓ Finish & Rate Book (+50 XP)"
             textSize = 15f
@@ -759,7 +776,6 @@ class MainActivity : AppCompatActivity() {
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = 20 }
         })
 
-        // Start Receivers
         val recCard = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(28, 24, 28, 24)
@@ -820,7 +836,6 @@ class MainActivity : AppCompatActivity() {
         })
         root.addView(recCard)
 
-        // Contributor Gate Info
         root.addView(TextView(this).apply {
             text = if (profile.isVerifiedContributor) {
                 "Online Status: Verified (${profile.xp} XP). Books enter 72h review queue before auto-live."
@@ -832,7 +847,6 @@ class MainActivity : AppCompatActivity() {
             setPadding(8, 0, 8, 16)
         })
 
-        // Send Local Book over Wi-Fi IP
         if (books.isNotEmpty()) {
             val firstBook = books.first()
             root.addView(TextView(this).apply {
@@ -918,7 +932,6 @@ class MainActivity : AppCompatActivity() {
             root.addView(card)
         }
 
-        // Create New Profile
         root.addView(TextView(this).apply {
             text = "＋ Create New Profile"
             textSize = 14f
@@ -942,7 +955,6 @@ class MainActivity : AppCompatActivity() {
             }
         })
 
-        // Export & Restore .rodiya Master Backup
         root.addView(TextView(this).apply {
             text = "💾 Export All Profiles (.rodiya)"
             textSize = 13f
@@ -978,7 +990,6 @@ class MainActivity : AppCompatActivity() {
             }
         })
 
-        // Admin Mode Setup (Local Token Only)
         val hasAdminToken = getSharedPreferences("RodiyaAdmin", MODE_PRIVATE).getString("gh_token", "")?.isNotEmpty() == true
         root.addView(TextView(this).apply {
             text = if (hasAdminToken) "🛡 Admin Mode: Active (Tap to manage)" else "🛡 Admin Mode (GitHub Token)"
@@ -1018,6 +1029,168 @@ class MainActivity : AppCompatActivity() {
                     .show()
             }
         })
+    }
+
+    // ================= ONLINE DECENTRALIZED LIBRARY & ADMIN =================
+    private fun buildOnlineScreen(root: LinearLayout, c: Map<String, String>) {
+        val cardHex = c["card"]!!
+        val strokeHex = c["stroke"]!!
+        val textMainHex = c["textMain"]!!
+        val textSubHex = c["textSub"]!!
+        val accentHex = c["accent"]!!
+
+        val profile = storage.getActiveProfile()
+        val isAdmin = OnlineSyncManager.getAdminToken(this).isNotEmpty()
+
+        root.addView(TextView(this).apply {
+            text = onlineStatusText
+            textSize = 12f
+            setTextColor(Color.parseColor(textSubHex))
+            setPadding(24, 18, 24, 18)
+            background = roundedBg(cardHex, 20f, strokeHex)
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = 14 }
+        })
+
+        root.addView(TextView(this).apply {
+            text = "🔄 Refresh Online Index"
+            textSize = 14f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(Color.WHITE)
+            gravity = Gravity.CENTER
+            setPadding(0, 20, 0, 20)
+            background = roundedBg(accentHex, 20f, accentHex)
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = 20 }
+            setOnClickListener {
+                onlineStatusText = "Fetching index.json from GitHub..."
+                renderUI()
+                OnlineSyncManager.fetchIndex { ok, json, sha, err ->
+                    runOnUiThread {
+                        if (ok && json != null) {
+                            onlineIndexJson = json
+                            onlineIndexSha = sha
+                            onlineBooks = OnlineSyncManager.parseBooks(json)
+                            onlineStatusText = "Loaded ${onlineBooks.size} books" + if (isAdmin) " (Admin Mode ON)" else ""
+                        } else {
+                            onlineStatusText = "Error: $err"
+                        }
+                        renderUI()
+                    }
+                }
+            }
+        })
+
+        if (onlineBooks.isEmpty()) {
+            root.addView(TextView(this).apply {
+                text = "Abhi koi online book load nahi hui hai. Upar Refresh dabayein."
+                textSize = 13f
+                setTextColor(Color.parseColor(textSubHex))
+                gravity = Gravity.CENTER
+                setPadding(16, 24, 16, 24)
+            })
+            return
+        }
+
+        val visibleBooks = if (isAdmin) onlineBooks else onlineBooks.filter { it.status == "approved" }
+
+        visibleBooks.forEach { entry ->
+            val card = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(26, 22, 26, 22)
+                background = roundedBg(cardHex, 22f, if (entry.status == "pending") accentHex else strokeHex)
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { bottomMargin = 14 }
+            }
+
+            card.addView(TextView(this).apply {
+                text = entry.title
+                textSize = 15f
+                setTypeface(null, Typeface.BOLD)
+                setTextColor(Color.parseColor(textMainHex))
+            })
+            card.addView(TextView(this).apply {
+                text = "${entry.pillar} • Status: ${entry.status.uppercase()} • XP: ${entry.senderXp}"
+                textSize = 11f
+                setTextColor(Color.parseColor(textSubHex))
+                setPadding(0, 4, 0, 14)
+            })
+
+            val btnRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+
+            if (entry.rawUrl.isNotBlank()) {
+                btnRow.addView(smallBtn("⬇ Download", cardHex, accentHex, accentHex) {
+                    Toast.makeText(this@MainActivity, "Downloading ${entry.title}...", Toast.LENGTH_SHORT).show()
+                    OnlineSyncManager.downloadBookText(entry.rawUrl) { ok, text, err ->
+                        runOnUiThread {
+                            if (ok) {
+                                storage.addBookToProfile(profile.id, entry.fileName, text, entry.pillar, entry.contentHash, "approved")
+                                Toast.makeText(this@MainActivity, "Saved to ${profile.name} library!", Toast.LENGTH_SHORT).show()
+                            } else {
+                                Toast.makeText(this@MainActivity, "Download error: $err", Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                    }
+                })
+            }
+
+            if (isAdmin && onlineIndexJson != null) {
+                if (entry.status != "approved") {
+                    btnRow.addView(smallBtn("✓ Approve", accentHex, accentHex, "#FFFFFF") {
+                        adminChangeBookStatus(entry.id, "approved", "Approve ${entry.title}")
+                    })
+                }
+                btnRow.addView(smallBtn("✕ Block", cardHex, "#B00020", "#B00020") {
+                    adminBlockBookHash(entry.contentHash, "Block ${entry.title}")
+                })
+            }
+
+            card.addView(btnRow)
+            root.addView(card)
+        }
+    }
+
+    private fun adminChangeBookStatus(bookId: String, newStatus: String, msg: String) {
+        val json = onlineIndexJson ?: return
+        val arr = json.optJSONArray("books") ?: return
+        for (i in 0 until arr.length()) {
+            val obj = arr.getJSONObject(i)
+            if (obj.optString("id") == bookId) {
+                obj.put("status", newStatus)
+                break
+            }
+        }
+        OnlineSyncManager.updateIndexOnGitHub(this, json, onlineIndexSha, msg) { ok, res ->
+            runOnUiThread {
+                Toast.makeText(this@MainActivity, res, Toast.LENGTH_LONG).show()
+                if (ok) {
+                    onlineBooks = OnlineSyncManager.parseBooks(json)
+                    renderUI()
+                }
+            }
+        }
+    }
+
+    private fun adminBlockBookHash(hash: String, msg: String) {
+        val json = onlineIndexJson ?: return
+        val blocked = json.optJSONArray("blockedHashes") ?: JSONArray()
+        blocked.put(hash)
+        json.put("blockedHashes", blocked)
+        OnlineSyncManager.updateIndexOnGitHub(this, json, onlineIndexSha, msg) { ok, res ->
+            runOnUiThread {
+                Toast.makeText(this@MainActivity, res, Toast.LENGTH_LONG).show()
+                if (ok) {
+                    onlineBooks = OnlineSyncManager.parseBooks(json)
+                    renderUI()
+                }
+            }
+        }
     }
 
     // ================= DIALOGS =================
