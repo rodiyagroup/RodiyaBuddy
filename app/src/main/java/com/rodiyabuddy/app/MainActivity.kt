@@ -12,85 +12,170 @@ import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.ScrollView
 import android.widget.TextView
-import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
 import org.json.JSONObject
 
 class MainActivity : AppCompatActivity() {
 
     private var isDarkMode = false
+    private var readerFontSize = 16f
+    private var currentScreen = "HOME" // HOME, PILLAR, READER
+    private var selectedPillarName = ""
+    private var selectedBookTitle = ""
+    private var selectedBookContent = ""
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         renderUI()
     }
 
-    private fun renderUI() {
-        val bgHex = if (isDarkMode) "#121212" else "#F4ECD8"
-        val cardHex = if (isDarkMode) "#1E1E1E" else "#FFFDF7"
-        val strokeHex = if (isDarkMode) "#2E2E2E" else "#E2D7C3"
-        val textMainHex = if (isDarkMode) "#ECECEC" else "#2B2219"
-        val textSubHex = if (isDarkMode) "#9E9E9E" else "#6E5D4A"
-        val accentHex = if (isDarkMode) "#D4A373" else "#8B5E34"
-        val pillBgHex = if (isDarkMode) "#282828" else "#F3EBDA"
+    private fun getColors(): Map<String, String> {
+        return if (isDarkMode) {
+            mapOf(
+                "bg" to "#121212",
+                "card" to "#1E1E1E",
+                "stroke" to "#2E2E2E",
+                "textMain" to "#ECECEC",
+                "textSub" to "#9E9E9E",
+                "accent" to "#D4A373",
+                "pillBg" to "#282828"
+            )
+        } else {
+            mapOf(
+                "bg" to "#F4ECD8",
+                "card" to "#FFFDF7",
+                "stroke" to "#E2D7C3",
+                "textMain" to "#2B2219",
+                "textSub" to "#6E5D4A",
+                "accent" to "#8B5E34",
+                "pillBg" to "#F3EBDA"
+            )
+        }
+    }
 
-        // Status bar aur Navigation bar ko theme ke saath match karna
+    private fun renderUI() {
+        val c = getColors()
+        val bgHex = c["bg"]!!
+        val cardHex = c["card"]!!
+        val strokeHex = c["stroke"]!!
+        val textMainHex = c["textMain"]!!
+        val textSubHex = c["textSub"]!!
+        val accentHex = c["accent"]!!
+        val pillBgHex = c["pillBg"]!!
+
         window.statusBarColor = Color.parseColor(bgHex)
         window.navigationBarColor = Color.parseColor(bgHex)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
             window.decorView.systemUiVisibility = if (isDarkMode) 0 else View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR
         }
 
-        val scrollView = ScrollView(this).apply {
-            setBackgroundColor(Color.parseColor(bgHex))
-            isVerticalScrollBarEnabled = false
-        }
-
-        val root = LinearLayout(this).apply {
+        // Main outer layout (Sticky Top Bar + Scrollable Content)
+        val outer = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(40, 36, 40, 60)
+            setBackgroundColor(Color.parseColor(bgHex))
+            layoutParams = ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
         }
 
-        // --- 1. Top App Bar (Brand + Theme Toggle) ---
+        // --- STICKY TOP BAR ---
         val topBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = 28 }
+            setPadding(40, 32, 40, 20)
+            setBackgroundColor(Color.parseColor(bgHex))
         }
 
-        val brandText = TextView(this).apply {
-            text = "RodiyaBuddy"
-            textSize = 22f
+        if (currentScreen != "HOME") {
+            val backBtn = TextView(this).apply {
+                text = "←"
+                textSize = 22f
+                setTypeface(null, Typeface.BOLD)
+                setTextColor(Color.parseColor(textMainHex))
+                setPadding(0, 0, 28, 0)
+                setOnClickListener {
+                    currentScreen = if (currentScreen == "READER") "PILLAR" else "HOME"
+                    renderUI()
+                }
+            }
+            topBar.addView(backBtn)
+        }
+
+        val titleText = TextView(this).apply {
+            text = when (currentScreen) {
+                "PILLAR" -> selectedPillarName
+                "READER" -> selectedBookTitle
+                else -> "RodiyaBuddy"
+            }
+            textSize = if (currentScreen == "HOME") 22f else 18f
             setTypeface(null, Typeface.BOLD)
             setTextColor(Color.parseColor(textMainHex))
+            maxLines = 1
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         }
+        topBar.addView(titleText)
 
         val themeBtn = TextView(this).apply {
             text = if (isDarkMode) "☀️ Sepia" else "🌙 Dark"
             textSize = 13f
             setTypeface(null, Typeface.BOLD)
             setTextColor(Color.parseColor(textMainHex))
-            setPadding(28, 14, 28, 14)
+            setPadding(26, 12, 26, 12)
             background = roundedBg(cardHex, 40f, strokeHex)
             setOnClickListener {
                 isDarkMode = !isDarkMode
                 renderUI()
             }
         }
-
-        topBar.addView(brandText)
         topBar.addView(themeBtn)
-        root.addView(topBar)
+        outer.addView(topBar)
 
-        // --- 2. Upgraded Profile Header Card ---
+        // Divider line under Sticky Top Bar
+        outer.addView(View(this).apply {
+            setBackgroundColor(Color.parseColor(strokeHex))
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 2)
+        })
+
+        // --- SCROLLABLE BODY ---
+        val scrollView = ScrollView(this).apply {
+            isVerticalScrollBarEnabled = false
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                0,
+                1f
+            )
+        }
+
+        val body = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(40, 28, 40, 60)
+        }
+
+        when (currentScreen) {
+            "HOME" -> buildHomeScreen(body, c)
+            "PILLAR" -> buildPillarScreen(body, c)
+            "READER" -> buildReaderScreen(body, c)
+        }
+
+        scrollView.addView(body)
+        outer.addView(scrollView)
+        setContentView(outer)
+    }
+
+    private fun buildHomeScreen(root: LinearLayout, c: Map<String, String>) {
+        val cardHex = c["card"]!!
+        val strokeHex = c["stroke"]!!
+        val textMainHex = c["textMain"]!!
+        val textSubHex = c["textSub"]!!
+        val accentHex = c["accent"]!!
+        val pillBgHex = c["pillBg"]!!
+
+        // Profile Card
         val profileCard = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(36, 36, 36, 36)
-            background = roundedBg(cardHex, 36f, strokeHex)
+            setPadding(36, 32, 36, 32)
+            background = roundedBg(cardHex, 32f, strokeHex)
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
@@ -102,91 +187,83 @@ class MainActivity : AppCompatActivity() {
             gravity = Gravity.CENTER_VERTICAL
         }
 
-        // Circular Avatar
-        val avatar = TextView(this).apply {
+        profileTop.addView(TextView(this).apply {
             text = "R"
             textSize = 22f
             setTypeface(null, Typeface.BOLD)
             setTextColor(Color.WHITE)
             gravity = Gravity.CENTER
             background = roundedBg(accentHex, 100f, accentHex)
-            layoutParams = LinearLayout.LayoutParams(110, 110).apply { rightMargin = 28 }
-        }
+            layoutParams = LinearLayout.LayoutParams(104, 104).apply { rightMargin = 24 }
+        })
 
         val nameCol = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         }
-
         nameCol.addView(TextView(this).apply {
             text = "Guest Reader"
-            textSize = 19f
+            textSize = 18f
             setTypeface(null, Typeface.BOLD)
             setTextColor(Color.parseColor(textMainHex))
         })
         nameCol.addView(TextView(this).apply {
             text = "Level 1 • Starter Reader"
-            textSize = 13f
+            textSize = 12f
             setTextColor(Color.parseColor(textSubHex))
         })
+        profileTop.addView(nameCol)
 
-        val streakBadge = TextView(this).apply {
+        profileTop.addView(TextView(this).apply {
             text = "🔥 0d"
             textSize = 13f
             setTypeface(null, Typeface.BOLD)
             setTextColor(Color.parseColor(accentHex))
-            setPadding(22, 12, 22, 12)
+            setPadding(20, 10, 20, 10)
             background = roundedBg(pillBgHex, 30f, strokeHex)
-        }
-
-        profileTop.addView(avatar)
-        profileTop.addView(nameCol)
-        profileTop.addView(streakBadge)
+        })
         profileCard.addView(profileTop)
 
-        // XP Progress Bar
-        val xpLabelRow = LinearLayout(this).apply {
+        val xpRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            setPadding(0, 28, 0, 8)
+            setPadding(0, 24, 0, 8)
         }
-        xpLabelRow.addView(TextView(this).apply {
+        xpRow.addView(TextView(this).apply {
             text = "XP Progress"
             textSize = 12f
             setTextColor(Color.parseColor(textSubHex))
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         })
-        xpLabelRow.addView(TextView(this).apply {
+        xpRow.addView(TextView(this).apply {
             text = "0 / 500 XP"
             textSize = 12f
             setTypeface(null, Typeface.BOLD)
             setTextColor(Color.parseColor(textMainHex))
         })
-        profileCard.addView(xpLabelRow)
+        profileCard.addView(xpRow)
 
-        val progressBar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+        profileCard.addView(ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
             max = 500
-            progress = 15 // minimal visual fill
+            progress = 15
             progressTintList = android.content.res.ColorStateList.valueOf(Color.parseColor(accentHex))
             progressBackgroundTintList = android.content.res.ColorStateList.valueOf(Color.parseColor(pillBgHex))
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
-                16
-            ).apply { bottomMargin = 28 }
-        }
-        profileCard.addView(progressBar)
+                14
+            ).apply { bottomMargin = 24 }
+        })
 
-        // Stats Row
         val statsRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             weightSum = 3f
         }
         statsRow.addView(createStatPill("Speed", "0 WPM", pillBgHex, strokeHex, textMainHex, textSubHex))
-        statsRow.addView(createStatPill("Books", "0", pillBgHex, strokeHex, textMainHex, textSubHex))
+        statsRow.addView(createStatPill("Books", "8", pillBgHex, strokeHex, textMainHex, textSubHex))
         statsRow.addView(createStatPill("Today", "0m", pillBgHex, strokeHex, textMainHex, textSubHex))
         profileCard.addView(statsRow)
         root.addView(profileCard)
 
-        // --- 3. Continue Reading Banner ---
+        // Continue Reading Card
         val continueCard = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -195,27 +272,31 @@ class MainActivity : AppCompatActivity() {
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = 36 }
+            ).apply { bottomMargin = 32 }
             setOnClickListener {
-                Toast.makeText(this@MainActivity, "Book Reader jaldi judne wala hai!", Toast.LENGTH_SHORT).show()
+                selectedPillarName = "Languages & Literature"
+                selectedBookTitle = "Quick Start Guide"
+                selectedBookContent = getSampleContent("Quick Start Guide")
+                currentScreen = "READER"
+                renderUI()
             }
         }
-        val continueTextCol = LinearLayout(this).apply {
+        val continueCol = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         }
-        continueTextCol.addView(TextView(this).apply {
+        continueCol.addView(TextView(this).apply {
             text = "Continue Reading"
             textSize = 15f
             setTypeface(null, Typeface.BOLD)
             setTextColor(Color.WHITE)
         })
-        continueTextCol.addView(TextView(this).apply {
-            text = "Abhi koi book active nahi hai • Tap karein"
+        continueCol.addView(TextView(this).apply {
+            text = "Quick Start Guide • Tap to read"
             textSize = 12f
             setTextColor(Color.parseColor("#F5E6D3"))
         })
-        continueCard.addView(continueTextCol)
+        continueCard.addView(continueCol)
         continueCard.addView(TextView(this).apply {
             text = "→"
             textSize = 22f
@@ -224,13 +305,12 @@ class MainActivity : AppCompatActivity() {
         })
         root.addView(continueCard)
 
-        // --- 4. 8 Core Pillars (2-Column Grid) ---
         root.addView(TextView(this).apply {
             text = "Explore 8 Pillars"
             textSize = 18f
             setTypeface(null, Typeface.BOLD)
             setTextColor(Color.parseColor(textMainHex))
-            setPadding(4, 0, 0, 20)
+            setPadding(4, 0, 0, 18)
         })
 
         val icons = listOf("📚", "📐", "🔬", "🌍", "💻", "🎨", "💪", "🧠")
@@ -258,26 +338,23 @@ class MainActivity : AppCompatActivity() {
 
                         val card = LinearLayout(this).apply {
                             orientation = LinearLayout.VERTICAL
-                            setPadding(30, 32, 30, 32)
+                            setPadding(30, 30, 30, 30)
                             background = roundedBg(cardHex, 28f, strokeHex)
-                            layoutParams = LinearLayout.LayoutParams(
-                                0,
-                                ViewGroup.LayoutParams.WRAP_CONTENT,
-                                1f
-                            ).apply {
+                            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
                                 if (j == 0) rightMargin = 10 else leftMargin = 10
                             }
                             setOnClickListener {
-                                Toast.makeText(this@MainActivity, "$name — Books coming soon!", Toast.LENGTH_SHORT).show()
+                                selectedPillarName = name
+                                currentScreen = "PILLAR"
+                                renderUI()
                             }
                         }
 
                         card.addView(TextView(this).apply {
                             text = icon
                             textSize = 26f
-                            setPadding(0, 0, 0, 14)
+                            setPadding(0, 0, 0, 12)
                         })
-
                         card.addView(TextView(this).apply {
                             text = name
                             textSize = 14f
@@ -286,14 +363,12 @@ class MainActivity : AppCompatActivity() {
                             maxLines = 2
                             minLines = 2
                         })
-
                         card.addView(TextView(this).apply {
-                            text = "0 Books"
+                            text = "1 Starter Book"
                             textSize = 12f
-                            setTextColor(Color.parseColor(textSubHex))
+                            setTextColor(Color.parseColor(accentHex))
                             setPadding(0, 10, 0, 0)
                         })
-
                         row.addView(card)
                     }
                 }
@@ -306,9 +381,152 @@ class MainActivity : AppCompatActivity() {
                 setTextColor(Color.RED)
             })
         }
+    }
 
-        scrollView.addView(root)
-        setContentView(scrollView)
+    private fun buildPillarScreen(root: LinearLayout, c: Map<String, String>) {
+        val cardHex = c["card"]!!
+        val strokeHex = c["stroke"]!!
+        val textMainHex = c["textMain"]!!
+        val textSubHex = c["textSub"]!!
+        val accentHex = c["accent"]!!
+
+        root.addView(TextView(this).apply {
+            text = "Books in this Pillar"
+            textSize = 14f
+            setTextColor(Color.parseColor(textSubHex))
+            setPadding(4, 0, 0, 20)
+        })
+
+        val sampleBook = "$selectedPillarName — Starter Notes"
+        val bookCard = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(36, 32, 36, 32)
+            background = roundedBg(cardHex, 28f, strokeHex)
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = 20 }
+            setOnClickListener {
+                selectedBookTitle = sampleBook
+                selectedBookContent = getSampleContent(selectedPillarName)
+                currentScreen = "READER"
+                renderUI()
+            }
+        }
+
+        val infoCol = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        infoCol.addView(TextView(this).apply {
+            text = sampleBook
+            textSize = 16f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(Color.parseColor(textMainHex))
+        })
+        infoCol.addView(TextView(this).apply {
+            text = "Offline Chapter • 2 min read"
+            textSize = 12f
+            setTextColor(Color.parseColor(textSubHex))
+            setPadding(0, 6, 0, 0)
+        })
+        bookCard.addView(infoCol)
+
+        bookCard.addView(TextView(this).apply {
+            text = "Read"
+            textSize = 13f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(Color.WHITE)
+            setPadding(24, 12, 24, 12)
+            background = roundedBg(accentHex, 20f, accentHex)
+        })
+        root.addView(bookCard)
+    }
+
+    private fun buildReaderScreen(root: LinearLayout, c: Map<String, String>) {
+        val cardHex = c["card"]!!
+        val strokeHex = c["stroke"]!!
+        val textMainHex = c["textMain"]!!
+
+        // Font Size Controls
+        val controlsRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.END
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = 24 }
+        }
+
+        controlsRow.addView(TextView(this).apply {
+            text = "A-"
+            textSize = 14f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(Color.parseColor(textMainHex))
+            setPadding(28, 12, 28, 12)
+            background = roundedBg(cardHex, 24f, strokeHex)
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { rightMargin = 16 }
+            setOnClickListener {
+                if (readerFontSize > 12f) {
+                    readerFontSize -= 2f
+                    renderUI()
+                }
+            }
+        })
+
+        controlsRow.addView(TextView(this).apply {
+            text = "A+"
+            textSize = 14f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(Color.parseColor(textMainHex))
+            setPadding(28, 12, 28, 12)
+            background = roundedBg(cardHex, 24f, strokeHex)
+            setOnClickListener {
+                if (readerFontSize < 26f) {
+                    readerFontSize += 2f
+                    renderUI()
+                }
+            }
+        })
+        root.addView(controlsRow)
+
+        // Reading Paper Card
+        val paper = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(40, 40, 40, 48)
+            background = roundedBg(cardHex, 28f, strokeHex)
+        }
+
+        paper.addView(TextView(this).apply {
+            text = selectedBookContent
+            textSize = readerFontSize
+            setLineSpacing(12f, 1.35f)
+            setTextColor(Color.parseColor(textMainHex))
+        })
+
+        root.addView(paper)
+    }
+
+    private fun getSampleContent(topic: String): String {
+        return """
+$topic
+
+Swagat hai RodiyaBuddy Reader mein!
+
+Yeh aapka offline-first, eye-friendly reading page hai. Yahan aap bina internet aur bina aankhon par zor dale aaraam se padh sakte hain.
+
+Features jo abhi active hain:
+• Upar Sticky Top Bar se aap kabhi bhi Sepia aur Dark mode switch kar sakte hain.
+• A- aur A+ buttons se text ka size apne hisaab se chhota-bada kar sakte hain.
+• Left upar ← arrow se wapas Pillar list ya Home screen par ja sakte hain.
+
+Agla Step:
+Ab aap ismein apni local PDF, EPUB, ya TXT books import karke padh sakenge aur real-time WPM + XP tracking chalu ho jayegi.
+        """.trimIndent()
     }
 
     private fun createStatPill(
@@ -322,7 +540,7 @@ class MainActivity : AppCompatActivity() {
         return LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
-            setPadding(14, 18, 14, 18)
+            setPadding(14, 16, 14, 16)
             background = roundedBg(bgHex, 20f, strokeHex)
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
                 setMargins(6, 0, 6, 0)
