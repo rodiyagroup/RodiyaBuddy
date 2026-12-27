@@ -838,8 +838,8 @@ class MainActivity : AppCompatActivity() {
             background = roundedBg(accentHex, 22f, accentHex)
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = 8; bottomMargin = 20 }
             setOnClickListener {
-                val input = EditText(this).apply { hint = "Profile name" }
-                AlertDialog.Builder(this)
+                val input = EditText(this@MainActivity).apply { hint = "Profile name" }
+                AlertDialog.Builder(this@MainActivity)
                     .setTitle("New Profile")
                     .setView(input)
                     .setPositiveButton("Create") { _, _ ->
