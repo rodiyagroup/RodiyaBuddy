@@ -1,5 +1,22 @@
 {
-  "books": [],
+  "books": [
+    {
+      "id": "book_1798372825685",
+      "title": "ssc admit chsl",
+      "pillar": "General Knowledge & GK",
+      "fileName": "ssc admit chsl.pdf",
+      "rawUrl": "magnet:?xt=urn:btih:824d1c8a7a7d008e9ae59d5ff073110500473b0e&dn=ssc%20admit%20chsl.pdf.txt",
+      "contentHash": "824d1c8a7a7d008e9ae59d5ff073110500473b0e",
+      "status": "approved",
+      "authorKey": "ramveer",
+      "submittedAt": 1798372825685,
+      "senderXp": 0,
+      "bookLevel": 1,
+      "ratingSum": 0,
+      "ratingCount": 0,
+      "reportCount": 0
+    }
+  ],
   "blockedHashes": [],
   "bannedKeys": []
 }
