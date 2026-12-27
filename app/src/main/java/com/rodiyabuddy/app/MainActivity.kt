@@ -1,47 +1,66 @@
 package com.rodiyabuddy.app
 
+import android.Manifest
+import android.annotation.SuppressLint
 import android.app.Activity
 import android.app.AlertDialog
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.graphics.pdf.PdfRenderer
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.ParcelFileDescriptor
 import android.provider.OpenableColumns
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
+import android.widget.ArrayAdapter
 import android.widget.EditText
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.ScrollView
+import android.widget.Spinner
 import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.app.ActivityCompat
+import androidx.core.content.ContextCompat
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.File
 
 class MainActivity : AppCompatActivity() {
 
     private val PICK_BOOK_CODE = 201
     private val PICK_RESTORE_CODE = 202
+    private val BT_PERMISSION_CODE = 301
 
     private lateinit var storage: StorageManager
     private lateinit var dictionary: OfflineDictionary
     private lateinit var p2p: P2PSyncManager
 
     private val themeNames = listOf("Cream", "Sepia", "Mint", "Dark")
-    private var currentScreen = "SPLASH" // SPLASH, HOME, PILLAR, READER, SYNC, PROFILES, ONLINE
+    private var currentScreen = "SPLASH" // SPLASH, SETUP, HOME, PILLAR, READER, SYNC, PROFILES, ONLINE
 
     private var selectedPillarName = ""
     private var selectedBookFileName = ""
     private var selectedBookTitle = ""
     private var selectedBookContent = ""
     private var readerStartTime = 0L
+
+    // PDF Renderer state
+    private var pdfRenderer: PdfRenderer? = null
+    private var pdfFd: ParcelFileDescriptor? = null
+    private var pdfPageIndex = 0
+    private var pdfPageCount = 0
 
     // Auto-scroll state
     private var isAutoScrolling = false
@@ -57,14 +76,34 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    // P2P UI status
-    private var syncStatusText = "Ready for offline P2P sync"
+    // P2P Online/Offline & Nearby Peers (No IP needed)
+    private var isP2POnline = false
+    private var syncStatusText = "Offline — tap 'Go Online' to discover nearby readers"
+    private val discoveredPeers = mutableMapOf<String, NearbyPeer>()
 
     // Online Decentralized Sync & Admin state
     private var onlineStatusText = "Tap 'Refresh' to load online library"
     private var onlineIndexJson: JSONObject? = null
     private var onlineIndexSha = ""
     private var onlineBooks: List<OnlineBookEntry> = emptyList()
+
+    // Hidden 5-tap Admin trigger
+    private var adminTapCount = 0
+    private var lastAdminTapTime = 0L
+
+    // Pending import context
+    private var pendingImportPillar = ""
+
+    private val pillarList = listOf(
+        "Languages & Literature",
+        "Mathematics & Logic",
+        "Natural Sciences",
+        "Social Sciences & Humanities",
+        "Technology & Engineering",
+        "Arts, Design & Creativity",
+        "Health & Wellness",
+        "General Knowledge & GK"
+    )
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -75,16 +114,26 @@ class MainActivity : AppCompatActivity() {
 
         scrollHandler.postDelayed({
             if (currentScreen == "SPLASH") {
-                currentScreen = "HOME"
+                currentScreen = if (storage.hasCompletedInitialSetup()) "HOME" else "SETUP"
                 renderUI()
             }
-        }, 1400)
+        }, 1200)
     }
 
     override fun onDestroy() {
         super.onDestroy()
         stopAutoScroll()
+        closePdfRenderer()
         p2p.stopAll()
+    }
+
+    private fun closePdfRenderer() {
+        try { pdfRenderer?.close() } catch (_: Exception) {}
+        try { pdfFd?.close() } catch (_: Exception) {}
+        pdfRenderer = null
+        pdfFd = null
+        pdfPageIndex = 0
+        pdfPageCount = 0
     }
 
     private fun stopAutoScroll() {
@@ -97,6 +146,7 @@ class MainActivity : AppCompatActivity() {
         stopAutoScroll()
         when (currentScreen) {
             "READER" -> {
+                closePdfRenderer()
                 recordReadingTimeOnly()
                 currentScreen = if (selectedPillarName.isNotEmpty()) "PILLAR" else "HOME"
                 renderUI()
@@ -182,7 +232,7 @@ class MainActivity : AppCompatActivity() {
             setBackgroundColor(Color.parseColor(bgHex))
         }
 
-        if (currentScreen != "HOME") {
+        if (currentScreen != "HOME" && currentScreen != "SETUP") {
             topBar.addView(TextView(this).apply {
                 text = "←"
                 textSize = 22f
@@ -195,6 +245,7 @@ class MainActivity : AppCompatActivity() {
 
         topBar.addView(TextView(this).apply {
             text = when (currentScreen) {
+                "SETUP" -> "Create Your Profile"
                 "PILLAR" -> selectedPillarName
                 "READER" -> selectedBookTitle
                 "SYNC" -> "P2P Nearby Sync"
@@ -207,6 +258,17 @@ class MainActivity : AppCompatActivity() {
             setTextColor(Color.parseColor(textMainHex))
             maxLines = 1
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            setOnClickListener {
+                if (currentScreen == "PROFILES") {
+                    val now = System.currentTimeMillis()
+                    if (now - lastAdminTapTime < 1500L) adminTapCount++ else adminTapCount = 1
+                    lastAdminTapTime = now
+                    if (adminTapCount >= 5) {
+                        adminTapCount = 0
+                        showAdminTokenDialog()
+                    }
+                }
+            }
         })
 
         val themeIdx = storage.getThemeIndex()
@@ -247,6 +309,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         when (currentScreen) {
+            "SETUP" -> buildSetupScreen(body, c)
             "HOME" -> buildHomeScreen(body, c)
             "PILLAR" -> buildPillarScreen(body, c)
             "READER" -> buildReaderScreen(body, c)
@@ -260,7 +323,7 @@ class MainActivity : AppCompatActivity() {
         setContentView(outer)
     }
 
-    // ================= SPLASH / WELCOME SCREEN =================
+    // ================= SPLASH SCREEN =================
     private fun buildSplashScreen(root: LinearLayout, c: Map<String, String>) {
         val cardHex = c["card"]!!
         val strokeHex = c["stroke"]!!
@@ -268,6 +331,7 @@ class MainActivity : AppCompatActivity() {
         val textSubHex = c["textSub"]!!
         val accentHex = c["accent"]!!
 
+        val hasSetup = storage.hasCompletedInitialSetup()
         val profile = storage.getActiveProfile()
 
         val container = LinearLayout(this).apply {
@@ -279,7 +343,7 @@ class MainActivity : AppCompatActivity() {
                 ViewGroup.LayoutParams.MATCH_PARENT
             )
             setOnClickListener {
-                currentScreen = "HOME"
+                currentScreen = if (hasSetup) "HOME" else "SETUP"
                 renderUI()
             }
         }
@@ -309,7 +373,7 @@ class MainActivity : AppCompatActivity() {
         })
 
         container.addView(TextView(this).apply {
-            text = "Welcome, ${profile.name}"
+            text = if (hasSetup) "Welcome, ${profile.name}" else "Welcome! Setup your profile"
             textSize = 18f
             setTypeface(null, Typeface.BOLD)
             setTextColor(Color.parseColor(accentHex))
@@ -317,22 +381,74 @@ class MainActivity : AppCompatActivity() {
             setPadding(0, 0, 0, 14)
         })
 
-        container.addView(TextView(this).apply {
-            text = "Level ${profile.level} • 🔥 ${profile.streakDays}d streak"
-            textSize = 12f
-            setTextColor(Color.parseColor(textSubHex))
-            setPadding(24, 10, 24, 10)
-            background = roundedBg(cardHex, 30f, strokeHex)
-        })
-
-        container.addView(TextView(this).apply {
-            text = "Tap anywhere to start"
-            textSize = 11f
-            setTextColor(Color.parseColor(textSubHex))
-            setPadding(0, 48, 0, 0)
-        })
+        if (hasSetup) {
+            container.addView(TextView(this).apply {
+                text = "Level ${profile.level}/12 • 🔥 ${profile.streakDays}d streak"
+                textSize = 12f
+                setTextColor(Color.parseColor(textSubHex))
+                setPadding(24, 10, 24, 10)
+                background = roundedBg(cardHex, 30f, strokeHex)
+            })
+        }
 
         root.addView(container)
+    }
+
+    // ================= FIRST-TIME SETUP SCREEN =================
+    private fun buildSetupScreen(root: LinearLayout, c: Map<String, String>) {
+        val cardHex = c["card"]!!
+        val strokeHex = c["stroke"]!!
+        val textMainHex = c["textMain"]!!
+        val textSubHex = c["textSub"]!!
+        val accentHex = c["accent"]!!
+
+        root.addView(TextView(this).apply {
+            text = "Apna offline profile banayein. Yeh details sirf aapke phone mein safe rahengi."
+            textSize = 13f
+            setTextColor(Color.parseColor(textSubHex))
+            setPadding(0, 0, 0, 20)
+        })
+
+        val nameInput = EditText(this).apply { hint = "Full Name (e.g. Ramveer)" }
+        val dobInput = EditText(this).apply { hint = "Date of Birth (e.g. 01/02/2005)" }
+        val classInput = EditText(this).apply { hint = "Class / Exam (e.g. 12th / B.Sc)" }
+        val mobileInput = EditText(this).apply { hint = "Mobile Number (optional)" }
+
+        listOf(nameInput, dobInput, classInput, mobileInput).forEach { field ->
+            field.setPadding(26, 22, 26, 22)
+            field.background = roundedBg(cardHex, 20f, strokeHex)
+            field.layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = 16 }
+            root.addView(field)
+        }
+
+        root.addView(TextView(this).apply {
+            text = "Save Profile & Start Reading"
+            textSize = 15f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(Color.WHITE)
+            gravity = Gravity.CENTER
+            setPadding(0, 24, 0, 24)
+            background = roundedBg(accentHex, 24f, accentHex)
+            setOnClickListener {
+                val n = nameInput.text.toString().trim()
+                if (n.isEmpty()) {
+                    Toast.makeText(this@MainActivity, "Kripya apna naam likhein", Toast.LENGTH_SHORT).show()
+                    return@setOnClickListener
+                }
+                storage.createProfile(
+                    name = n,
+                    dob = dobInput.text.toString().trim(),
+                    userClass = classInput.text.toString().trim(),
+                    mobile = mobileInput.text.toString().trim(),
+                    makeActive = true
+                )
+                currentScreen = "HOME"
+                renderUI()
+            }
+        })
     }
 
     // ================= HOME SCREEN =================
@@ -346,6 +462,7 @@ class MainActivity : AppCompatActivity() {
 
         val profile = storage.getActiveProfile()
         val books = storage.getBooksForProfile(profile.id)
+        val isAdmin = OnlineSyncManager.getAdminToken(this).isNotEmpty()
 
         val profileCard = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -380,16 +497,20 @@ class MainActivity : AppCompatActivity() {
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         }
         nameCol.addView(TextView(this).apply {
-            text = profile.name
+            text = profile.name + if (isAdmin) " 🛡" else ""
             textSize = 18f
             setTypeface(null, Typeface.BOLD)
             setTextColor(Color.parseColor(textMainHex))
         })
-        val badgeText = if (profile.isVerifiedContributor) "Verified Contributor" else "Level ${profile.level} • Reader"
+        val subBadge = buildString {
+            append(if (profile.isVerifiedContributor) "Verified Contributor" else "Reader")
+            if (profile.userClass.isNotBlank()) append(" • ${profile.userClass}")
+            if (isAdmin) append(" • Admin")
+        }
         nameCol.addView(TextView(this).apply {
-            text = "$badgeText • Tap to switch"
+            text = subBadge
             textSize = 11f
-            setTextColor(Color.parseColor(if (profile.isVerifiedContributor) accentHex else textSubHex))
+            setTextColor(Color.parseColor(if (profile.isVerifiedContributor || isAdmin) accentHex else textSubHex))
         })
         pTop.addView(nameCol)
 
@@ -408,13 +529,13 @@ class MainActivity : AppCompatActivity() {
             setPadding(0, 20, 0, 8)
         }
         xpRow.addView(TextView(this).apply {
-            text = "Level ${profile.level} (${profile.xp} XP)"
+            text = "Level ${profile.level} / 12 (${profile.xp} XP)"
             textSize = 12f
             setTextColor(Color.parseColor(textSubHex))
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         })
         xpRow.addView(TextView(this).apply {
-            text = "${profile.xpInLevel} / 500 XP"
+            text = if (profile.level >= 12) "MAX" else "${profile.xpInLevel} / 500 XP"
             textSize = 12f
             setTypeface(null, Typeface.BOLD)
             setTextColor(Color.parseColor(textMainHex))
@@ -448,14 +569,10 @@ class MainActivity : AppCompatActivity() {
             ).apply { bottomMargin = 16 }
         }
         actionsRow.addView(createActionChip("＋ Import", "TXT/EPUB/PDF", cardHex, accentHex, textSubHex) {
-            val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
-                addCategory(Intent.CATEGORY_OPENABLE)
-                type = "*/*"
-                putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("text/*", "application/pdf", "application/epub+zip"))
-            }
-            startActivityForResult(intent, PICK_BOOK_CODE)
+            pendingImportPillar = ""
+            launchBookPicker()
         })
-        actionsRow.addView(createActionChip("📡 P2P Sync", "Wi-Fi / BT", cardHex, accentHex, textSubHex) {
+        actionsRow.addView(createActionChip("📡 P2P Sync", if (isP2POnline) "Online ●" else "Offline ○", cardHex, accentHex, textSubHex) {
             currentScreen = "SYNC"
             renderUI()
         })
@@ -464,7 +581,6 @@ class MainActivity : AppCompatActivity() {
         })
         root.addView(actionsRow)
 
-        // Online Decentralized Library button on Home Screen
         root.addView(TextView(this).apply {
             text = "🌐 Online Decentralized Library"
             textSize = 14f
@@ -485,67 +601,14 @@ class MainActivity : AppCompatActivity() {
 
         if (books.isNotEmpty()) {
             root.addView(TextView(this).apply {
-                text = "${profile.name} Library (Top Rated)"
+                text = "${profile.name} Library"
                 textSize = 16f
                 setTypeface(null, Typeface.BOLD)
                 setTextColor(Color.parseColor(textMainHex))
                 setPadding(4, 0, 0, 12)
             })
             books.forEach { book ->
-                val bookCard = LinearLayout(this).apply {
-                    orientation = LinearLayout.HORIZONTAL
-                    gravity = Gravity.CENTER_VERTICAL
-                    setPadding(28, 22, 28, 22)
-                    background = roundedBg(cardHex, 22f, strokeHex)
-                    layoutParams = LinearLayout.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT,
-                        ViewGroup.LayoutParams.WRAP_CONTENT
-                    ).apply { bottomMargin = 14 }
-                    setOnClickListener {
-                        selectedPillarName = ""
-                        selectedBookFileName = book.fileName
-                        selectedBookTitle = book.title
-                        selectedBookContent = storage.readBookContent(profile.id, book.fileName)
-                        currentScreen = "READER"
-                        readerStartTime = System.currentTimeMillis()
-                        renderUI()
-                    }
-                }
-                val info = LinearLayout(this).apply {
-                    orientation = LinearLayout.VERTICAL
-                    layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-                }
-                info.addView(TextView(this).apply {
-                    text = book.title
-                    textSize = 14f
-                    setTypeface(null, Typeface.BOLD)
-                    setTextColor(Color.parseColor(textMainHex))
-                })
-                val ratingStr = if (book.ratingCount > 0) "★ ${"%.1f".format(book.averageRating)} (${book.ratingCount})" else "Unrated"
-                info.addView(TextView(this).apply {
-                    text = "${book.pillar} • $ratingStr"
-                    textSize = 11f
-                    setTextColor(Color.parseColor(textSubHex))
-                })
-                bookCard.addView(info)
-
-                bookCard.addView(TextView(this).apply {
-                    text = "🗑"
-                    textSize = 16f
-                    setPadding(16, 8, 8, 8)
-                    setOnClickListener {
-                        AlertDialog.Builder(this@MainActivity)
-                            .setTitle("Delete Book?")
-                            .setMessage("Remove '${book.title}' from this profile?")
-                            .setPositiveButton("Delete") { _, _ ->
-                                storage.deleteBookFromProfile(profile.id, book.fileName)
-                                renderUI()
-                            }
-                            .setNegativeButton("Cancel", null)
-                            .show()
-                    }
-                })
-                root.addView(bookCard)
+                root.addView(buildBookRowCard(profile.id, book, cardHex, strokeHex, textMainHex, textSubHex, accentHex))
             }
         }
 
@@ -558,58 +621,137 @@ class MainActivity : AppCompatActivity() {
         })
 
         val icons = listOf("📚", "📐", "🔬", "🌍", "💻", "🎨", "💪", "🧠")
-        try {
-            val jsonString = assets.open("syllabus.json").bufferedReader().use { it.readText() }
-            val pillars = JSONObject(jsonString).getJSONArray("pillars")
-
-            var i = 0
-            while (i < pillars.length()) {
-                val row = LinearLayout(this).apply {
-                    orientation = LinearLayout.HORIZONTAL
-                    weightSum = 2f
-                    layoutParams = LinearLayout.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT,
-                        ViewGroup.LayoutParams.WRAP_CONTENT
-                    ).apply { bottomMargin = 16 }
-                }
-                for (j in 0..1) {
-                    if (i + j < pillars.length()) {
-                        val name = pillars.getJSONObject(i + j).getString("name")
-                        val icon = icons.getOrElse(i + j) { "📖" }
-                        val card = LinearLayout(this).apply {
-                            orientation = LinearLayout.VERTICAL
-                            setPadding(28, 26, 28, 26)
-                            background = roundedBg(cardHex, 24f, strokeHex)
-                            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
-                                if (j == 0) rightMargin = 8 else leftMargin = 8
-                            }
-                            setOnClickListener {
-                                selectedPillarName = name
-                                currentScreen = "PILLAR"
-                                renderUI()
-                            }
-                        }
-                        card.addView(TextView(this).apply { text = icon; textSize = 24f; setPadding(0, 0, 0, 10) })
-                        card.addView(TextView(this).apply {
-                            text = name
-                            textSize = 13f
-                            setTypeface(null, Typeface.BOLD)
-                            setTextColor(Color.parseColor(textMainHex))
-                            maxLines = 2
-                            minLines = 2
-                        })
-                        row.addView(card)
-                    }
-                }
-                root.addView(row)
-                i += 2
+        var i = 0
+        while (i < pillarList.size) {
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                weightSum = 2f
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { bottomMargin = 16 }
             }
-        } catch (e: Exception) {
-            root.addView(TextView(this).apply {
-                text = "syllabus.json error: ${e.message}"
-                setTextColor(Color.RED)
+            for (j in 0..1) {
+                if (i + j < pillarList.size) {
+                    val name = pillarList[i + j]
+                    val icon = icons.getOrElse(i + j) { "📖" }
+                    val count = books.count { it.pillar.equals(name, ignoreCase = true) }
+                    val card = LinearLayout(this).apply {
+                        orientation = LinearLayout.VERTICAL
+                        setPadding(28, 24, 28, 24)
+                        background = roundedBg(cardHex, 24f, strokeHex)
+                        layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                            if (j == 0) rightMargin = 8 else leftMargin = 8
+                        }
+                        setOnClickListener {
+                            selectedPillarName = name
+                            currentScreen = "PILLAR"
+                            renderUI()
+                        }
+                    }
+                    card.addView(TextView(this).apply { text = icon; textSize = 24f; setPadding(0, 0, 0, 8) })
+                    card.addView(TextView(this).apply {
+                        text = name
+                        textSize = 13f
+                        setTypeface(null, Typeface.BOLD)
+                        setTextColor(Color.parseColor(textMainHex))
+                        maxLines = 2
+                        minLines = 2
+                    })
+                    card.addView(TextView(this).apply {
+                        text = "$count books"
+                        textSize = 10f
+                        setTextColor(Color.parseColor(textSubHex))
+                    })
+                    row.addView(card)
+                }
+            }
+            root.addView(row)
+            i += 2
+        }
+    }
+
+    private fun buildBookRowCard(
+        profileId: String,
+        book: BookMeta,
+        cardHex: String,
+        strokeHex: String,
+        textMainHex: String,
+        textSubHex: String,
+        accentHex: String
+    ): LinearLayout {
+        return LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(28, 22, 28, 22)
+            background = roundedBg(cardHex, 22f, strokeHex)
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = 14 }
+            setOnClickListener {
+                openBookInReader(profileId, book)
+            }
+            val info = LinearLayout(this@MainActivity).apply {
+                orientation = LinearLayout.VERTICAL
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            }
+            info.addView(TextView(this@MainActivity).apply {
+                text = book.title
+                textSize = 14f
+                setTypeface(null, Typeface.BOLD)
+                setTextColor(Color.parseColor(textMainHex))
+            })
+            val ratingStr = if (book.ratingCount > 0) "★ ${"%.1f".format(book.averageRating)}" else "Unrated"
+            info.addView(TextView(this@MainActivity).apply {
+                text = "Lvl ${book.safeLevel}/12 • ${book.pillar} • $ratingStr"
+                textSize = 11f
+                setTextColor(Color.parseColor(accentHex))
+            })
+            addView(info)
+
+            addView(TextView(this@MainActivity).apply {
+                text = "🗑"
+                textSize = 16f
+                setPadding(16, 8, 8, 8)
+                setOnClickListener {
+                    AlertDialog.Builder(this@MainActivity)
+                        .setTitle("Delete Book?")
+                        .setMessage("Remove '${book.title}' from this profile?")
+                        .setPositiveButton("Delete") { _, _ ->
+                            storage.deleteBookFromProfile(profileId, book.fileName)
+                            renderUI()
+                        }
+                        .setNegativeButton("Cancel", null)
+                        .show()
+                }
             })
         }
+    }
+
+    private fun openBookInReader(profileId: String, book: BookMeta) {
+        closePdfRenderer()
+        selectedBookFileName = book.fileName
+        selectedBookTitle = book.title
+        selectedBookContent = storage.readBookContent(profileId, book.fileName)
+
+        if (selectedBookContent.startsWith("PDF_FILE:")) {
+            val path = selectedBookContent.removePrefix("PDF_FILE:").trim()
+            val file = File(path)
+            if (file.exists()) {
+                try {
+                    pdfFd = ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
+                    pdfRenderer = PdfRenderer(pdfFd!!)
+                    pdfPageCount = pdfRenderer!!.pageCount
+                    pdfPageIndex = 0
+                } catch (e: Exception) {
+                    Toast.makeText(this, "PDF open error: ${e.message}", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+        currentScreen = "READER"
+        readerStartTime = System.currentTimeMillis()
+        renderUI()
     }
 
     // ================= PILLAR SCREEN =================
@@ -620,45 +762,106 @@ class MainActivity : AppCompatActivity() {
         val textSubHex = c["textSub"]!!
         val accentHex = c["accent"]!!
 
-        val sampleTitle = "$selectedPillarName — Starter Notes"
-        val card = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(32, 28, 32, 28)
-            background = roundedBg(cardHex, 24f, strokeHex)
-            setOnClickListener {
-                selectedBookFileName = ""
-                selectedBookTitle = sampleTitle
-                selectedBookContent = "Swagat hai $selectedPillarName mein!\n\nAap is chapter ko aaram se padh sakte hain. Upar diye gaye Auto-Scroll, Dict, Font Size aur 4 Color Swatches ka use karein.\n\nBook poori hone par neeche Rating dekar +50 XP earn karein!"
-                currentScreen = "READER"
-                readerStartTime = System.currentTimeMillis()
-                renderUI()
-            }
-        }
-        val col = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-        }
-        col.addView(TextView(this).apply { text = sampleTitle; textSize = 15f; setTypeface(null, Typeface.BOLD); setTextColor(Color.parseColor(textMainHex)) })
-        col.addView(TextView(this).apply { text = "Offline Chapter • +50 XP"; textSize = 12f; setTextColor(Color.parseColor(textSubHex)) })
-        card.addView(col)
-        card.addView(TextView(this).apply {
-            text = "Read"
-            textSize = 12f
+        val profile = storage.getActiveProfile()
+        val pillarBooks = storage.getBooksForProfile(profile.id)
+            .filter { it.pillar.equals(selectedPillarName, ignoreCase = true) }
+
+        // Add Book button right inside every Category
+        root.addView(TextView(this).apply {
+            text = "＋ Add Book to $selectedPillarName"
+            textSize = 14f
             setTypeface(null, Typeface.BOLD)
             setTextColor(Color.WHITE)
-            setPadding(22, 10, 22, 10)
-            background = roundedBg(accentHex, 18f, accentHex)
+            gravity = Gravity.CENTER
+            setPadding(0, 22, 0, 22)
+            background = roundedBg(accentHex, 22f, accentHex)
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = 20 }
+            setOnClickListener {
+                pendingImportPillar = selectedPillarName
+                launchBookPicker()
+            }
         })
-        root.addView(card)
+
+        if (pillarBooks.isEmpty()) {
+            root.addView(TextView(this).apply {
+                text = "Is category mein abhi koi book nahi hai. Upar se TXT/EPUB/PDF add karein."
+                textSize = 13f
+                setTextColor(Color.parseColor(textSubHex))
+                gravity = Gravity.CENTER
+                setPadding(16, 20, 16, 20)
+            })
+        } else {
+            pillarBooks.forEach { book ->
+                root.addView(buildBookRowCard(profile.id, book, cardHex, strokeHex, textMainHex, textSubHex, accentHex))
+            }
+        }
     }
 
-    // ================= READER SCREEN =================
+    // ================= READER SCREEN (TXT + EPUB + IN-APP PDF) =================
     private fun buildReaderScreen(root: LinearLayout, c: Map<String, String>) {
         val cardHex = c["card"]!!
         val strokeHex = c["stroke"]!!
         val textMainHex = c["textMain"]!!
         val accentHex = c["accent"]!!
+
+        if (pdfRenderer != null && pdfPageCount > 0) {
+            val navRow = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { bottomMargin = 16 }
+            }
+            navRow.addView(smallBtn("← Prev", cardHex, strokeHex, textMainHex) {
+                if (pdfPageIndex > 0) { pdfPageIndex--; renderUI() }
+            })
+            navRow.addView(TextView(this).apply {
+                text = "Page ${pdfPageIndex + 1} / $pdfPageCount"
+                textSize = 13f
+                setTypeface(null, Typeface.BOLD)
+                setTextColor(Color.parseColor(textMainHex))
+                gravity = Gravity.CENTER
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            })
+            navRow.addView(smallBtn("Next →", cardHex, strokeHex, textMainHex) {
+                if (pdfPageIndex < pdfPageCount - 1) { pdfPageIndex++; renderUI() }
+            })
+            root.addView(navRow)
+
+            val page = pdfRenderer!!.openPage(pdfPageIndex)
+            val width = (resources.displayMetrics.widthPixels - 80).coerceAtLeast(400)
+            val height = (width * page.height) / page.width
+            val bmp = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+            bmp.eraseColor(Color.WHITE)
+            page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+            page.close()
+
+            root.addView(ImageView(this).apply {
+                setImageBitmap(bmp)
+                adjustViewBounds = true
+                setBackgroundColor(Color.WHITE)
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { bottomMargin = 24 }
+            })
+
+            root.addView(TextView(this).apply {
+                text = "✓ Finish & Rate PDF (+50 XP)"
+                textSize = 15f
+                setTypeface(null, Typeface.BOLD)
+                setTextColor(Color.WHITE)
+                gravity = Gravity.CENTER
+                setPadding(0, 26, 0, 26)
+                background = roundedBg(accentHex, 26f, accentHex)
+                setOnClickListener { showRatingDialog() }
+            })
+            return
+        }
 
         val controls = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -707,9 +910,7 @@ class MainActivity : AppCompatActivity() {
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = 10 }
             gravity = Gravity.CENTER
             setOnClickListener {
-                if (isAutoScrolling) {
-                    stopAutoScroll()
-                } else {
+                if (isAutoScrolling) stopAutoScroll() else {
                     isAutoScrolling = true
                     scrollHandler.post(autoScrollRunnable)
                 }
@@ -755,7 +956,8 @@ class MainActivity : AppCompatActivity() {
         })
     }
 
-    // ================= P2P NEARBY SYNC SCREEN =================
+    // ================= P2P SYNC (NO IP + ONLINE/OFFLINE TOGGLE) =================
+    @SuppressLint("MissingPermission")
     private fun buildSyncScreen(root: LinearLayout, c: Map<String, String>) {
         val cardHex = c["card"]!!
         val strokeHex = c["stroke"]!!
@@ -767,33 +969,26 @@ class MainActivity : AppCompatActivity() {
         val books = storage.getBooksForProfile(profile.id)
 
         root.addView(TextView(this).apply {
-            text = "Status: $syncStatusText"
+            text = syncStatusText
             textSize = 13f
             setTypeface(null, Typeface.BOLD)
             setTextColor(Color.parseColor(accentHex))
             setPadding(24, 20, 24, 20)
             background = roundedBg(cardHex, 20f, strokeHex)
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = 20 }
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = 16 }
         })
-
-        val recCard = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(28, 24, 28, 24)
-            background = roundedBg(cardHex, 24f, strokeHex)
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = 20 }
-        }
-        recCard.addView(TextView(this).apply { text = "Receive Books Offline"; textSize = 15f; setTypeface(null, Typeface.BOLD); setTextColor(Color.parseColor(textMainHex)); setPadding(0, 0, 0, 12) })
 
         val onReceive: (JSONObject) -> Unit = { json ->
             val hash = json.optString("contentHash", "")
             val senderXp = json.optInt("senderXp", 0)
             val fileName = json.optString("fileName", "shared_${System.currentTimeMillis()}.txt")
-            val pillar = json.optString("pillar", "Shared")
+            val pillar = json.optString("pillar", "General Knowledge & GK")
             val content = json.optString("content", "")
+            val bLevel = json.optInt("bookLevel", 1)
             val status = if (senderXp >= 500) "pending" else "local"
 
             if (!storage.getBlockedHashes().contains(hash) && content.isNotBlank()) {
-                storage.addBookToProfile(profile.id, fileName, content, pillar, hash, status)
+                storage.addBookToProfile(profile.id, fileName, content, pillar, hash, status, bLevel)
                 runOnUiThread {
                     syncStatusText = "Received: $fileName"
                     Toast.makeText(this@MainActivity, "Book received: $fileName", Toast.LENGTH_SHORT).show()
@@ -802,82 +997,145 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        recCard.addView(TextView(this).apply {
-            text = "▶ Start Wi-Fi / Hotspot Receiver"
-            textSize = 13f
+        // Go Online / Go Offline Master Toggle
+        root.addView(TextView(this).apply {
+            text = if (isP2POnline) "○ Go Offline (Hide Profile)" else "● Go Online (Wi-Fi + Broadcast Profile)"
+            textSize = 14f
             setTypeface(null, Typeface.BOLD)
             setTextColor(Color.WHITE)
             gravity = Gravity.CENTER
-            setPadding(0, 20, 0, 20)
-            background = roundedBg(accentHex, 20f, accentHex)
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = 12 }
+            setPadding(0, 22, 0, 22)
+            background = roundedBg(if (isP2POnline) "#7A2E2E" else accentHex, 22f, strokeHex)
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = 16 }
             setOnClickListener {
-                p2p.startWifiReceiver(onReceive) { msg ->
-                    runOnUiThread { syncStatusText = msg; renderUI() }
+                if (isP2POnline) {
+                    p2p.stopAll()
+                    isP2POnline = false
+                    discoveredPeers.clear()
+                    syncStatusText = "Offline — profile hidden"
+                } else {
+                    isP2POnline = true
+                    p2p.goOnlineWifi(
+                        profile = profile,
+                        onReceiveBook = onReceive,
+                        onPeerFound = { peer ->
+                            runOnUiThread {
+                                discoveredPeers[peer.id] = peer
+                                syncStatusText = "Online • Found ${discoveredPeers.size} nearby reader(s)"
+                                renderUI()
+                            }
+                        },
+                        onStatus = { msg -> runOnUiThread { syncStatusText = msg; renderUI() } }
+                    )
                 }
-                p2p.startWifiDiscovery { name, host ->
-                    runOnUiThread { syncStatusText = "Found peer: $name ($host)"; renderUI() }
-                }
+                renderUI()
             }
         })
-        recCard.addView(TextView(this).apply {
-            text = "▶ Start Bluetooth Receiver"
+
+        // Nearby Wi-Fi Profiles List (Tap to Send — No IP typing!)
+        root.addView(TextView(this).apply {
+            text = "Nearby Readers (Tap to Send)"
+            textSize = 14f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(Color.parseColor(textMainHex))
+            setPadding(4, 6, 0, 10)
+        })
+        if (discoveredPeers.isEmpty()) {
+            root.addView(TextView(this).apply {
+                text = "Abhi aas-paas koi Wi-Fi reader online nahi dikha."
+                textSize = 12f
+                setTextColor(Color.parseColor(textSubHex))
+                setPadding(4, 0, 4, 16)
+            })
+        } else {
+            discoveredPeers.values.forEach { peer ->
+                root.addView(TextView(this).apply {
+                    text = "👤 ${peer.displayName} • Level ${peer.level} (${peer.xp} XP) — Tap to Send"
+                    textSize = 13f
+                    setTypeface(null, Typeface.BOLD)
+                    setTextColor(Color.parseColor(textMainHex))
+                    setPadding(24, 20, 24, 20)
+                    background = roundedBg(cardHex, 20f, accentHex)
+                    layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = 10 }
+                    setOnClickListener {
+                        if (books.isEmpty()) {
+                            Toast.makeText(this@MainActivity, "Pehle ek book import karein", Toast.LENGTH_SHORT).show()
+                            return@setOnClickListener
+                        }
+                        val firstBook = books.first()
+                        val content = storage.readBookContent(profile.id, firstBook.fileName)
+                        val payload = p2p.buildBookPayload(profile.name, firstBook.fileName, firstBook.pillar, content, profile.xp, firstBook.safeLevel)
+                        p2p.sendToPeer(peer, payload) { _, msg ->
+                            runOnUiThread { Toast.makeText(this@MainActivity, msg, Toast.LENGTH_SHORT).show() }
+                        }
+                    }
+                })
+            }
+        }
+
+        // Bluetooth Section (with Android 12+ Runtime Permission)
+        root.addView(TextView(this).apply {
+            text = "🔵 Start Bluetooth Receiver"
             textSize = 13f
             setTypeface(null, Typeface.BOLD)
             setTextColor(Color.parseColor(textMainHex))
             gravity = Gravity.CENTER
             setPadding(0, 20, 0, 20)
             background = roundedBg(cardHex, 20f, accentHex)
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = 12; bottomMargin = 12 }
             setOnClickListener {
-                p2p.startBluetoothReceiver(onReceive) { msg ->
-                    runOnUiThread { syncStatusText = msg; renderUI() }
+                if (ensureBluetoothPermissions()) {
+                    p2p.startBluetoothReceiver(onReceive) { msg ->
+                        runOnUiThread { syncStatusText = msg; renderUI() }
+                    }
                 }
             }
         })
-        root.addView(recCard)
 
-        root.addView(TextView(this).apply {
-            text = if (profile.isVerifiedContributor) {
-                "Online Status: Verified (${profile.xp} XP). Books enter 72h review queue before auto-live."
-            } else {
-                "Online Gate: ${500 - profile.xp} more XP needed for public online publishing (Local P2P always open)."
-            }
-            textSize = 12f
-            setTextColor(Color.parseColor(textSubHex))
-            setPadding(8, 0, 8, 16)
-        })
-
-        if (books.isNotEmpty()) {
-            val firstBook = books.first()
-            root.addView(TextView(this).apply {
-                text = "Send '${firstBook.title}' via Wi-Fi IP"
-                textSize = 13f
-                setTypeface(null, Typeface.BOLD)
-                setTextColor(Color.parseColor(accentHex))
-                setPadding(24, 20, 24, 20)
-                background = roundedBg(cardHex, 20f, accentHex)
-                gravity = Gravity.CENTER
-                setOnClickListener {
-                    val input = EditText(this@MainActivity).apply { hint = "Enter peer IP (e.g. 192.168.43.1)" }
-                    AlertDialog.Builder(this@MainActivity)
-                        .setTitle("Send via Local Wi-Fi")
-                        .setView(input)
-                        .setPositiveButton("Send") { _, _ ->
-                            val ip = input.text.toString().trim()
-                            val content = storage.readBookContent(profile.id, firstBook.fileName)
-                            val payload = p2p.buildBookPayload(profile.name, firstBook.fileName, firstBook.pillar, content, profile.xp)
-                            p2p.sendOverWifi(ip, payload) { _, msg ->
-                                runOnUiThread { syncStatusText = msg; renderUI() }
-                            }
+        if (hasBluetoothPermissions()) {
+            val paired = p2p.getPairedBluetoothDevices()
+            paired.forEach { dev ->
+                root.addView(TextView(this).apply {
+                    text = "📱 BT: ${dev.name ?: dev.address} — Tap to Send"
+                    textSize = 12f
+                    setTextColor(Color.parseColor(textMainHex))
+                    setPadding(22, 16, 22, 16)
+                    background = roundedBg(cardHex, 18f, strokeHex)
+                    layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = 8 }
+                    setOnClickListener {
+                        if (books.isEmpty()) return@setOnClickListener
+                        val firstBook = books.first()
+                        val content = storage.readBookContent(profile.id, firstBook.fileName)
+                        val payload = p2p.buildBookPayload(profile.name, firstBook.fileName, firstBook.pillar, content, profile.xp, firstBook.safeLevel)
+                        p2p.sendOverBluetooth(dev, payload) { _, msg ->
+                            runOnUiThread { Toast.makeText(this@MainActivity, msg, Toast.LENGTH_SHORT).show() }
                         }
-                        .setNegativeButton("Cancel", null)
-                        .show()
-                }
-            })
+                    }
+                })
+            }
         }
     }
 
-    // ================= PROFILES & .RODIYA BACKUP SCREEN =================
+    private fun hasBluetoothPermissions(): Boolean {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            ContextCompat.checkSelfPermission(this, Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.BLUETOOTH_SCAN) == PackageManager.PERMISSION_GRANTED
+        } else true
+    }
+
+    private fun ensureBluetoothPermissions(): Boolean {
+        if (hasBluetoothPermissions()) return true
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            ActivityCompat.requestPermissions(
+                this,
+                arrayOf(Manifest.permission.BLUETOOTH_CONNECT, Manifest.permission.BLUETOOTH_SCAN),
+                BT_PERMISSION_CODE
+            )
+        }
+        return false
+    }
+
+    // ================= PROFILES & BACKUP SCREEN =================
     private fun buildProfilesScreen(root: LinearLayout, c: Map<String, String>) {
         val cardHex = c["card"]!!
         val strokeHex = c["stroke"]!!
@@ -911,8 +1169,13 @@ class MainActivity : AppCompatActivity() {
                 setTypeface(null, Typeface.BOLD)
                 setTextColor(Color.parseColor(textMainHex))
             })
+            val extra = listOfNotNull(
+                p.userClass.takeIf { it.isNotBlank() },
+                p.dob.takeIf { it.isNotBlank() },
+                p.mobile.takeIf { it.isNotBlank() }
+            ).joinToString(" • ")
             col.addView(TextView(this).apply {
-                text = "Level ${p.level} • ${p.xp} XP • ${p.streakDays}d streak"
+                text = "Lvl ${p.level}/12 • ${p.xp} XP" + if (extra.isNotEmpty()) "\n$extra" else ""
                 textSize = 11f
                 setTextColor(Color.parseColor(textSubHex))
             })
@@ -941,18 +1204,7 @@ class MainActivity : AppCompatActivity() {
             setPadding(0, 22, 0, 22)
             background = roundedBg(accentHex, 22f, accentHex)
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = 8; bottomMargin = 20 }
-            setOnClickListener {
-                val input = EditText(this@MainActivity).apply { hint = "Profile name" }
-                AlertDialog.Builder(this@MainActivity)
-                    .setTitle("New Profile")
-                    .setView(input)
-                    .setPositiveButton("Create") { _, _ ->
-                        storage.createProfile(input.text.toString())
-                        renderUI()
-                    }
-                    .setNegativeButton("Cancel", null)
-                    .show()
-            }
+            setOnClickListener { showCreateProfileDialog() }
         })
 
         root.addView(TextView(this).apply {
@@ -989,49 +1241,9 @@ class MainActivity : AppCompatActivity() {
                 startActivityForResult(intent, PICK_RESTORE_CODE)
             }
         })
-
-        val hasAdminToken = getSharedPreferences("RodiyaAdmin", MODE_PRIVATE).getString("gh_token", "")?.isNotEmpty() == true
-        root.addView(TextView(this).apply {
-            text = if (hasAdminToken) "🛡 Admin Mode: Active (Tap to manage)" else "🛡 Admin Mode (GitHub Token)"
-            textSize = 13f
-            setTypeface(null, Typeface.BOLD)
-            setTextColor(Color.parseColor(if (hasAdminToken) accentHex else textMainHex))
-            gravity = Gravity.CENTER
-            setPadding(0, 20, 0, 20)
-            background = roundedBg(cardHex, 20f, if (hasAdminToken) accentHex else strokeHex)
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = 16 }
-            setOnClickListener {
-                val input = EditText(this@MainActivity).apply {
-                    hint = "Paste GitHub Fine-Grained Token"
-                }
-                AlertDialog.Builder(this@MainActivity)
-                    .setTitle("Admin Setup (Only This Device)")
-                    .setMessage("Yeh token sirf is phone mein locally save hoga. Code mein nahi jayega.")
-                    .setView(input)
-                    .setPositiveButton("Save Token") { _, _ ->
-                        val token = input.text.toString().trim()
-                        if (token.isNotEmpty()) {
-                            getSharedPreferences("RodiyaAdmin", MODE_PRIVATE)
-                                .edit().putString("gh_token", token).apply()
-                            Toast.makeText(this@MainActivity, "Admin Mode Enabled!", Toast.LENGTH_SHORT).show()
-                            renderUI()
-                        }
-                    }
-                    .setNegativeButton("Clear Token") { _, _ ->
-                        getSharedPreferences("RodiyaAdmin", MODE_PRIVATE)
-                            .edit().remove("gh_token").apply()
-                        Toast.makeText(this@MainActivity, "Admin Mode Cleared", Toast.LENGTH_SHORT).show()
-                        renderUI()
-                    }
-                    .show()
-            }
-        })
     }
 
-    // ================= ONLINE DECENTRALIZED LIBRARY & ADMIN =================
+    // ================= ONLINE DECENTRALIZED LIBRARY =================
     private fun buildOnlineScreen(root: LinearLayout, c: Map<String, String>) {
         val cardHex = c["card"]!!
         val strokeHex = c["stroke"]!!
@@ -1043,9 +1255,9 @@ class MainActivity : AppCompatActivity() {
         val isAdmin = OnlineSyncManager.getAdminToken(this).isNotEmpty()
 
         root.addView(TextView(this).apply {
-            text = onlineStatusText
+            text = onlineStatusText + if (isAdmin) "  [🛡 ADMIN]" else ""
             textSize = 12f
-            setTextColor(Color.parseColor(textSubHex))
+            setTextColor(Color.parseColor(if (isAdmin) accentHex else textSubHex))
             setPadding(24, 18, 24, 18)
             background = roundedBg(cardHex, 20f, strokeHex)
             layoutParams = LinearLayout.LayoutParams(
@@ -1075,7 +1287,7 @@ class MainActivity : AppCompatActivity() {
                             onlineIndexJson = json
                             onlineIndexSha = sha
                             onlineBooks = OnlineSyncManager.parseBooks(json)
-                            onlineStatusText = "Loaded ${onlineBooks.size} books" + if (isAdmin) " (Admin Mode ON)" else ""
+                            onlineStatusText = "Loaded ${onlineBooks.size} books"
                         } else {
                             onlineStatusText = "Error: $err"
                         }
@@ -1097,7 +1309,6 @@ class MainActivity : AppCompatActivity() {
         }
 
         val visibleBooks = if (isAdmin) onlineBooks else onlineBooks.filter { it.status == "approved" }
-
         visibleBooks.forEach { entry ->
             val card = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
@@ -1108,7 +1319,6 @@ class MainActivity : AppCompatActivity() {
                     ViewGroup.LayoutParams.WRAP_CONTENT
                 ).apply { bottomMargin = 14 }
             }
-
             card.addView(TextView(this).apply {
                 text = entry.title
                 textSize = 15f
@@ -1121,25 +1331,21 @@ class MainActivity : AppCompatActivity() {
                 setTextColor(Color.parseColor(textSubHex))
                 setPadding(0, 4, 0, 14)
             })
-
             val btnRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-
             if (entry.rawUrl.isNotBlank()) {
                 btnRow.addView(smallBtn("⬇ Download", cardHex, accentHex, accentHex) {
-                    Toast.makeText(this@MainActivity, "Downloading ${entry.title}...", Toast.LENGTH_SHORT).show()
                     OnlineSyncManager.downloadBookText(entry.rawUrl) { ok, text, err ->
                         runOnUiThread {
                             if (ok) {
-                                storage.addBookToProfile(profile.id, entry.fileName, text, entry.pillar, entry.contentHash, "approved")
+                                storage.addBookToProfile(profile.id, entry.fileName, text, entry.pillar, entry.contentHash, "approved", 1)
                                 Toast.makeText(this@MainActivity, "Saved to ${profile.name} library!", Toast.LENGTH_SHORT).show()
                             } else {
-                                Toast.makeText(this@MainActivity, "Download error: $err", Toast.LENGTH_SHORT).show()
+                                Toast.makeText(this@MainActivity, "Error: $err", Toast.LENGTH_SHORT).show()
                             }
                         }
                     }
                 })
             }
-
             if (isAdmin && onlineIndexJson != null) {
                 if (entry.status != "approved") {
                     btnRow.addView(smallBtn("✓ Approve", accentHex, accentHex, "#FFFFFF") {
@@ -1150,7 +1356,6 @@ class MainActivity : AppCompatActivity() {
                     adminBlockBookHash(entry.contentHash, "Block ${entry.title}")
                 })
             }
-
             card.addView(btnRow)
             root.addView(card)
         }
@@ -1169,10 +1374,7 @@ class MainActivity : AppCompatActivity() {
         OnlineSyncManager.updateIndexOnGitHub(this, json, onlineIndexSha, msg) { ok, res ->
             runOnUiThread {
                 Toast.makeText(this@MainActivity, res, Toast.LENGTH_LONG).show()
-                if (ok) {
-                    onlineBooks = OnlineSyncManager.parseBooks(json)
-                    renderUI()
-                }
+                if (ok) { onlineBooks = OnlineSyncManager.parseBooks(json); renderUI() }
             }
         }
     }
@@ -1185,15 +1387,67 @@ class MainActivity : AppCompatActivity() {
         OnlineSyncManager.updateIndexOnGitHub(this, json, onlineIndexSha, msg) { ok, res ->
             runOnUiThread {
                 Toast.makeText(this@MainActivity, res, Toast.LENGTH_LONG).show()
-                if (ok) {
-                    onlineBooks = OnlineSyncManager.parseBooks(json)
-                    renderUI()
-                }
+                if (ok) { onlineBooks = OnlineSyncManager.parseBooks(json); renderUI() }
             }
         }
     }
 
     // ================= DIALOGS =================
+    private fun showCreateProfileDialog() {
+        val layout = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(40, 20, 40, 10)
+        }
+        val nameInput = EditText(this).apply { hint = "Full Name" }
+        val dobInput = EditText(this).apply { hint = "Date of Birth (DD/MM/YYYY)" }
+        val classInput = EditText(this).apply { hint = "Class / Exam" }
+        val mobileInput = EditText(this).apply { hint = "Mobile Number" }
+        listOf(nameInput, dobInput, classInput, mobileInput).forEach { layout.addView(it) }
+
+        AlertDialog.Builder(this@MainActivity)
+            .setTitle("New Profile")
+            .setView(layout)
+            .setPositiveButton("Create") { _, _ ->
+                val n = nameInput.text.toString().trim()
+                if (n.isNotEmpty()) {
+                    storage.createProfile(n, dobInput.text.toString(), classInput.text.toString(), mobileInput.text.toString())
+                    renderUI()
+                }
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun showAdminTokenDialog() {
+        val saved = OnlineSyncManager.getAdminToken(this)
+        val statusMsg = if (saved.isNotEmpty()) {
+            "✅ Admin Mode: ACTIVE (Saved: ••••${saved.takeLast(4)})\nNaya token daalkar update kar sakte hain ya Clear dabayein."
+        } else {
+            "Yeh token sirf is phone mein locally save hoga. Code mein nahi jayega."
+        }
+        val input = EditText(this@MainActivity).apply { hint = "Paste GitHub Fine-Grained Token" }
+        AlertDialog.Builder(this@MainActivity)
+            .setTitle("Admin Setup (Only This Device)")
+            .setMessage(statusMsg)
+            .setView(input)
+            .setPositiveButton("Save Token") { _, _ ->
+                val token = input.text.toString().trim()
+                if (token.isNotEmpty()) {
+                    getSharedPreferences("RodiyaAdmin", MODE_PRIVATE)
+                        .edit().putString("gh_token", token).apply()
+                    Toast.makeText(this@MainActivity, "Admin Mode Enabled!", Toast.LENGTH_SHORT).show()
+                    renderUI()
+                }
+            }
+            .setNegativeButton("Clear Token") { _, _ ->
+                getSharedPreferences("RodiyaAdmin", MODE_PRIVATE)
+                    .edit().remove("gh_token").apply()
+                Toast.makeText(this@MainActivity, "Admin Mode Cleared", Toast.LENGTH_SHORT).show()
+                renderUI()
+            }
+            .show()
+    }
+
     private fun showDictionaryDialog() {
         val input = EditText(this@MainActivity).apply { hint = "Type English word (e.g. focus, wisdom)" }
         AlertDialog.Builder(this@MainActivity)
@@ -1213,16 +1467,24 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun showRatingDialog() {
+        val elapsedSec = ((System.currentTimeMillis() - readerStartTime) / 1000L)
+        if (elapsedSec < 30L) {
+            Toast.makeText(
+                this@MainActivity,
+                "Pehle kam se kam 30 second padhein (${30 - elapsedSec}s bache hain)!",
+                Toast.LENGTH_SHORT
+            ).show()
+            return
+        }
         val ratings = arrayOf("⭐ 1 Star", "⭐⭐ 2 Stars", "⭐⭐⭐ 3 Stars", "⭐⭐⭐⭐ 4 Stars", "⭐⭐⭐⭐⭐ 5 Stars")
         AlertDialog.Builder(this@MainActivity)
             .setTitle("Rate this Book (+50 XP)")
             .setItems(ratings) { _, which ->
                 val stars = which + 1
                 val profile = storage.getActiveProfile()
-                val elapsedSec = ((System.currentTimeMillis() - readerStartTime) / 1000L).coerceAtLeast(1L)
-                val wordCount = selectedBookContent.split("\\s+".toRegex()).size
-                profile.lastWpm = ((wordCount * 60) / elapsedSec.toInt()).coerceIn(60, 600)
-                profile.minutesToday += (elapsedSec / 60L).toInt()
+                val wordCount = if (pdfRenderer != null) pdfPageCount * 200 else selectedBookContent.split("\\s+".toRegex()).size
+                profile.lastWpm = ((wordCount * 60) / elapsedSec.toInt()).coerceIn(20, 450)
+                profile.minutesToday += (elapsedSec / 60L).toInt().coerceAtLeast(1)
                 profile.xp += 50
                 val today = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.getDefault()).format(java.util.Date())
                 if (profile.lastReadDate != today) {
@@ -1235,12 +1497,59 @@ class MainActivity : AppCompatActivity() {
                     storage.rateBook(profile, selectedBookFileName, stars)
                 }
                 stopAutoScroll()
+                closePdfRenderer()
                 readerStartTime = 0L
                 Toast.makeText(this@MainActivity, "Rated $stars★ • +50 XP earned!", Toast.LENGTH_SHORT).show()
                 currentScreen = "HOME"
                 renderUI()
             }
             .setNegativeButton("Skip", null)
+            .show()
+    }
+
+    private fun launchBookPicker() {
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "*/*"
+            putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("text/*", "application/pdf", "application/epub+zip"))
+        }
+        startActivityForResult(intent, PICK_BOOK_CODE)
+    }
+
+    private fun showCategoryAndLevelDialog(onSelected: (pillar: String, level: Int) -> Unit) {
+        val layout = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(44, 24, 44, 10)
+        }
+        layout.addView(TextView(this).apply { text = "Category (8 Pillars):"; textSize = 13f; setTypeface(null, Typeface.BOLD) })
+        val catSpinner = Spinner(this).apply {
+            adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, pillarList)
+            if (pendingImportPillar.isNotEmpty()) {
+                val idx = pillarList.indexOfFirst { it.equals(pendingImportPillar, ignoreCase = true) }
+                if (idx >= 0) setSelection(idx)
+            }
+        }
+        layout.addView(catSpinner)
+
+        layout.addView(TextView(this).apply {
+            text = "Book Level (1 to 12):"
+            textSize = 13f
+            setTypeface(null, Typeface.BOLD)
+            setPadding(0, 20, 0, 0)
+        })
+        val levels = (1..12).map { "Level $it" }
+        val lvlSpinner = Spinner(this).apply {
+            adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, levels)
+        }
+        layout.addView(lvlSpinner)
+
+        AlertDialog.Builder(this@MainActivity)
+            .setTitle("Select Book Category & Level")
+            .setView(layout)
+            .setPositiveButton("Save Book") { _, _ ->
+                onSelected(pillarList[catSpinner.selectedItemPosition], lvlSpinner.selectedItemPosition + 1)
+            }
+            .setNegativeButton("Cancel", null)
             .show()
     }
 
@@ -1257,31 +1566,33 @@ class MainActivity : AppCompatActivity() {
                 val lower = fileName.lowercase()
                 val profile = storage.getActiveProfile()
 
-                when {
-                    lower.endsWith(".epub") -> {
-                        val text = BookParser.extractEpubText(this, uri)
-                        val hash = p2p.sha256(text)
-                        storage.addBookToProfile(profile.id, fileName, text, "EPUB", hash, "approved")
-                        Toast.makeText(this, "EPUB saved to ${profile.name} library!", Toast.LENGTH_SHORT).show()
+                showCategoryAndLevelDialog { chosenPillar, chosenLevel ->
+                    try {
+                        when {
+                            lower.endsWith(".epub") -> {
+                                val text = BookParser.extractEpubText(this, uri)
+                                val hash = p2p.sha256(text)
+                                storage.addBookToProfile(profile.id, fileName, text, chosenPillar, hash, "approved", chosenLevel)
+                            }
+                            lower.endsWith(".pdf") -> {
+                                val destDir = storage.getProfileBooksDir(profile.id)
+                                val saved = BookParser.copyPdfToProfile(this, uri, destDir, fileName)
+                                if (saved != null) {
+                                    storage.addBookToProfile(profile.id, fileName, "PDF_FILE:${saved.absolutePath}", chosenPillar, p2p.sha256(fileName), "approved", chosenLevel)
+                                }
+                            }
+                            else -> {
+                                val content = contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() } ?: ""
+                                if (content.isNotBlank()) {
+                                    val hash = p2p.sha256(content)
+                                    storage.addBookToProfile(profile.id, fileName, content, chosenPillar, hash, "approved", chosenLevel)
+                                }
+                            }
+                        }
+                        Toast.makeText(this, "Saved in $chosenPillar (Lvl $chosenLevel)!", Toast.LENGTH_SHORT).show()
                         renderUI()
-                    }
-                    lower.endsWith(".pdf") -> {
-                        val destDir = storage.getProfileBooksDir(profile.id)
-                        val saved = BookParser.copyPdfToProfile(this, uri, destDir, fileName)
-                        if (saved != null) {
-                            storage.addBookToProfile(profile.id, fileName, "PDF_FILE:${saved.absolutePath}", "PDF", p2p.sha256(fileName), "approved")
-                            Toast.makeText(this, "PDF saved! Tap to open.", Toast.LENGTH_SHORT).show()
-                            renderUI()
-                        }
-                    }
-                    else -> {
-                        val content = contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() } ?: ""
-                        if (content.isNotBlank()) {
-                            val hash = p2p.sha256(content)
-                            storage.addBookToProfile(profile.id, fileName, content, "Imported", hash, "approved")
-                            Toast.makeText(this, "Book saved to ${profile.name} library!", Toast.LENGTH_SHORT).show()
-                            renderUI()
-                        }
+                    } catch (e: Exception) {
+                        Toast.makeText(this, "Import error: ${e.message}", Toast.LENGTH_SHORT).show()
                     }
                 }
             } else if (requestCode == PICK_RESTORE_CODE) {

@@ -5,415 +5,330 @@ import android.os.Environment
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
+import java.util.UUID
 
 data class UserProfile(
     val id: String,
-    val name: String,
+    var name: String,
     var xp: Int = 0,
     var streakDays: Int = 0,
-    var minutesToday: Int = 0,
-    var lastWpm: Int = 0,
-    var lastDate: String = "",
     var lastReadDate: String = "",
-    val recoveryPhrase: String = ""
+    var lastWpm: Int = 0,
+    var minutesToday: Int = 0,
+    var dob: String = "",
+    var userClass: String = "",
+    var mobile: String = "",
+    var isSetupDone: Boolean = false
 ) {
-    val level: Int get() = (xp / 500) + 1
-    val xpInLevel: Int get() = xp % 500
+    // 1 se 12 tak capped level (har 500 XP par 1 level)
+    val level: Int get() = ((xp / 500) + 1).coerceIn(1, 12)
+    val xpInLevel: Int get() = if (level >= 12) 500 else (xp % 500)
     val isVerifiedContributor: Boolean get() = xp >= 500
 }
 
-data class LocalBook(
+data class BookMeta(
     val fileName: String,
     val title: String,
     val pillar: String,
-    val totalRatingSum: Double = 0.0,
-    val ratingCount: Int = 0,
-    val weightedScore: Double = 0.0,
-    val contentHash: String = "",
-    val status: String = "approved", // approved, pending, blocked
-    val submittedAt: Long = 0L
+    val contentHash: String,
+    val status: String = "approved", // "approved", "pending", "local"
+    var ratingSum: Int = 0,
+    var ratingCount: Int = 0,
+    val bookLevel: Int = 1 // 1 to 12
 ) {
-    val averageRating: Double
-        get() = if (ratingCount == 0) 0.0 else totalRatingSum / ratingCount
-
-    // 72-hour auto-approve rule (if not in blockedHashes)
-    fun isVisibleOnline(nowMillis: Long, blockedHashes: Set<String>): Boolean {
-        if (contentHash.isNotEmpty() && blockedHashes.contains(contentHash)) return false
-        if (status == "blocked") return false
-        if (status == "approved") return true
-        val threeDaysMillis = 72L * 60L * 60L * 1000L
-        return status == "pending" && submittedAt > 0L && (nowMillis - submittedAt) >= threeDaysMillis
-    }
+    val safeLevel: Int get() = bookLevel.coerceIn(1, 12)
+    val averageRating: Float get() = if (ratingCount > 0) ratingSum.toFloat() / ratingCount else 0f
 }
 
 class StorageManager(private val context: Context) {
 
-    private val prefs = context.getSharedPreferences("RodiyaBuddyV2", Context.MODE_PRIVATE)
+    private val prefs = context.getSharedPreferences("RodiyaBuddyPrefs", Context.MODE_PRIVATE)
+    private val profilesRoot = File(context.filesDir, "profiles").apply { if (!exists()) mkdirs() }
 
-    private fun todayStr(): String =
-        SimpleDateFormat("yyyy-MM-dd", Locale.getDefault()).format(Date())
-
-    private fun generateRecoveryPhrase(): String {
-        val words = listOf(
-            "book", "page", "read", "note", "lamp", "desk", "star", "mind",
-            "path", "calm", "leaf", "ink", "word", "time", "seed", "grow",
-            "warm", "mint", "dark", "dawn", "hill", "road", "rain", "wind"
-        )
-        return (1..12).joinToString(" ") { words.random() }
-    }
-
-    // --- Theme & Reader Settings ---
+    // ================= THEME & FONT =================
     fun getThemeIndex(): Int = prefs.getInt("theme_index", 0)
     fun setThemeIndex(idx: Int) = prefs.edit().putInt("theme_index", idx).apply()
 
     fun getFontSize(): Float = prefs.getFloat("font_size", 16f)
     fun setFontSize(size: Float) = prefs.edit().putFloat("font_size", size).apply()
 
-    // --- Moderation Lists (Hashes & Banned Users) ---
-    fun getBlockedHashes(): Set<String> =
-        prefs.getStringSet("blocked_hashes", emptySet()) ?: emptySet()
-
-    fun blockHash(hash: String) {
-        val updated = getBlockedHashes().toMutableSet()
-        updated.add(hash)
-        prefs.edit().putStringSet("blocked_hashes", updated).apply()
+    // ================= BLOCKED HASHES =================
+    fun getBlockedHashes(): Set<String> = prefs.getStringSet("blocked_hashes", emptySet()) ?: emptySet()
+    fun addBlockedHash(hash: String) {
+        val set = getBlockedHashes().toMutableSet()
+        set.add(hash)
+        prefs.edit().putStringSet("blocked_hashes", set).apply()
     }
 
-    fun getBannedKeys(): Set<String> =
-        prefs.getStringSet("banned_keys", emptySet()) ?: emptySet()
-
-    fun banUserKey(key: String) {
-        val updated = getBannedKeys().toMutableSet()
-        updated.add(key)
-        prefs.edit().putStringSet("banned_keys", updated).apply()
-    }
-
-    // --- Multi-Profile Management ---
-    fun getProfiles(): MutableList<UserProfile> {
-        val raw = prefs.getString("profiles_json", null)
-        val list = mutableListOf<UserProfile>()
-        if (raw == null) {
-            val defaultProfile = UserProfile(
-                id = "default_rodiyabuddy",
-                name = "RodiyaBuddy",
-                lastDate = todayStr(),
-                recoveryPhrase = generateRecoveryPhrase()
-            )
-            list.add(defaultProfile)
-            saveProfiles(list)
-            setActiveProfileId(defaultProfile.id)
-            return list
-        }
+    // ================= PROFILES =================
+    fun getProfiles(): List<UserProfile> {
+        val raw = prefs.getString("profiles_json", "[]") ?: "[]"
         val arr = JSONArray(raw)
-        val today = todayStr()
+        val list = mutableListOf<UserProfile>()
         for (i in 0 until arr.length()) {
             val o = arr.getJSONObject(i)
-            val savedDate = o.optString("lastDate", "")
             list.add(
                 UserProfile(
                     id = o.getString("id"),
-                    name = o.getString("name"),
+                    name = o.optString("name", "Reader"),
                     xp = o.optInt("xp", 0),
                     streakDays = o.optInt("streakDays", 0),
-                    minutesToday = if (savedDate == today) o.optInt("minutesToday", 0) else 0,
-                    lastWpm = o.optInt("lastWpm", 0),
-                    lastDate = today,
                     lastReadDate = o.optString("lastReadDate", ""),
-                    recoveryPhrase = o.optString("recoveryPhrase", generateRecoveryPhrase())
+                    lastWpm = o.optInt("lastWpm", 0),
+                    minutesToday = o.optInt("minutesToday", 0),
+                    dob = o.optString("dob", ""),
+                    userClass = o.optString("userClass", ""),
+                    mobile = o.optString("mobile", ""),
+                    isSetupDone = o.optBoolean("isSetupDone", true)
                 )
             )
         }
         return list
     }
 
-    fun saveProfiles(profiles: List<UserProfile>) {
+    private fun saveProfiles(list: List<UserProfile>) {
         val arr = JSONArray()
-        profiles.forEach { p ->
+        list.forEach { p ->
             arr.put(JSONObject().apply {
                 put("id", p.id)
                 put("name", p.name)
                 put("xp", p.xp)
                 put("streakDays", p.streakDays)
-                put("minutesToday", p.minutesToday)
-                put("lastWpm", p.lastWpm)
-                put("lastDate", p.lastDate)
                 put("lastReadDate", p.lastReadDate)
-                put("recoveryPhrase", p.recoveryPhrase)
+                put("lastWpm", p.lastWpm)
+                put("minutesToday", p.minutesToday)
+                put("dob", p.dob)
+                put("userClass", p.userClass)
+                put("mobile", p.mobile)
+                put("isSetupDone", p.isSetupDone)
             })
         }
         prefs.edit().putString("profiles_json", arr.toString()).apply()
     }
 
-    fun getActiveProfileId(): String =
-        prefs.getString("active_profile_id", "default_rodiyabuddy") ?: "default_rodiyabuddy"
+    fun hasCompletedInitialSetup(): Boolean {
+        val list = getProfiles()
+        if (list.isEmpty()) return false
+        return getActiveProfile().isSetupDone
+    }
 
-    fun setActiveProfileId(id: String) =
+    fun getActiveProfileId(): String {
+        val saved = prefs.getString("active_profile_id", "") ?: ""
+        val profiles = getProfiles()
+        if (saved.isNotEmpty() && profiles.any { it.id == saved }) return saved
+        return profiles.firstOrNull()?.id ?: ""
+    }
+
+    fun setActiveProfileId(id: String) {
         prefs.edit().putString("active_profile_id", id).apply()
+    }
 
     fun getActiveProfile(): UserProfile {
-        val all = getProfiles()
-        return all.find { it.id == getActiveProfileId() } ?: all.first()
+        val profiles = getProfiles()
+        val activeId = getActiveProfileId()
+        return profiles.firstOrNull { it.id == activeId }
+            ?: profiles.firstOrNull()
+            ?: UserProfile(id = "default_rodiyabuddy", name = "New Reader", isSetupDone = false)
     }
 
-    fun createProfile(name: String): UserProfile {
-        val cleanName = name.trim().ifEmpty { "RodiyaBuddy" }
-        val newId = "p_${System.currentTimeMillis()}"
-        val profile = UserProfile(
-            id = newId,
-            name = cleanName,
-            lastDate = todayStr(),
-            recoveryPhrase = generateRecoveryPhrase()
+    fun createProfile(
+        name: String,
+        dob: String = "",
+        userClass: String = "",
+        mobile: String = "",
+        makeActive: Boolean = true
+    ): UserProfile {
+        val list = getProfiles().toMutableList()
+        val id = "p_" + UUID.randomUUID().toString().take(8)
+        val p = UserProfile(
+            id = id,
+            name = name.trim().ifBlank { "Reader" },
+            dob = dob.trim(),
+            userClass = userClass.trim(),
+            mobile = mobile.trim(),
+            isSetupDone = true
         )
-        val all = getProfiles()
-        all.add(profile)
-        saveProfiles(all)
-        setActiveProfileId(newId)
-        getProfileBooksDir(newId).mkdirs()
-        return profile
-    }
-
-    fun deleteProfile(profileId: String): Boolean {
-        val all = getProfiles()
-        if (all.size <= 1) return false // Kam se kam 1 profile bachi rehni chahiye
-        val removed = all.removeAll { it.id == profileId }
-        if (removed) {
-            saveProfiles(all)
-            prefs.edit().remove(getBooksMetaKey(profileId)).apply()
-            File(context.filesDir, "profiles/$profileId").deleteRecursively()
-            if (getActiveProfileId() == profileId) {
-                setActiveProfileId(all.first().id)
-            }
-        }
-        return removed
+        list.add(p)
+        saveProfiles(list)
+        if (makeActive) setActiveProfileId(id)
+        getProfileBooksDir(id)
+        return p
     }
 
     fun updateActiveProfile(updated: UserProfile) {
-        val all = getProfiles()
-        val idx = all.indexOfFirst { it.id == updated.id }
-        if (idx != -1) {
-            all[idx] = updated
-            saveProfiles(all)
+        val list = getProfiles().toMutableList()
+        val idx = list.indexOfFirst { it.id == updated.id }
+        if (idx >= 0) {
+            list[idx] = updated
+        } else {
+            list.add(updated)
+        }
+        saveProfiles(list)
+    }
+
+    fun deleteProfile(id: String) {
+        val list = getProfiles().filterNot { it.id == id }
+        saveProfiles(list)
+        val dir = File(profilesRoot, id)
+        if (dir.exists()) dir.deleteRecursively()
+        if (getActiveProfileId() == id && list.isNotEmpty()) {
+            setActiveProfileId(list.first().id)
         }
     }
 
-    // --- Profile-Specific Books Folder ---
+    // ================= BOOKS PER PROFILE =================
     fun getProfileBooksDir(profileId: String): File {
-        val dir = File(context.filesDir, "profiles/$profileId/books")
+        val dir = File(profilesRoot, "$profileId/books")
         if (!dir.exists()) dir.mkdirs()
         return dir
     }
 
-    private fun getBooksMetaKey(profileId: String) = "books_meta_$profileId"
-
-    fun getBooksForProfile(profileId: String): MutableList<LocalBook> {
-        val raw = prefs.getString(getBooksMetaKey(profileId), "[]") ?: "[]"
-        val arr = JSONArray(raw)
-        val list = mutableListOf<LocalBook>()
-        for (i in 0 until arr.length()) {
-            val o = arr.getJSONObject(i)
-            list.add(
-                LocalBook(
-                    fileName = o.getString("fileName"),
-                    title = o.getString("title"),
-                    pillar = o.optString("pillar", "General"),
-                    totalRatingSum = o.optDouble("totalRatingSum", 0.0),
-                    ratingCount = o.optInt("ratingCount", 0),
-                    weightedScore = o.optDouble("weightedScore", 0.0),
-                    contentHash = o.optString("contentHash", ""),
-                    status = o.optString("status", "approved"),
-                    submittedAt = o.optLong("submittedAt", 0L)
-                )
-            )
-        }
-        list.sortByDescending { it.weightedScore }
-        return list
+    private fun getBooksMetaFile(profileId: String): File {
+        val dir = File(profilesRoot, profileId)
+        if (!dir.exists()) dir.mkdirs()
+        return File(dir, "books_meta.json")
     }
 
-    fun saveBooksForProfile(profileId: String, books: List<LocalBook>) {
+    fun getBooksForProfile(profileId: String): List<BookMeta> {
+        val f = getBooksMetaFile(profileId)
+        if (!f.exists()) return emptyList()
+        return try {
+            val arr = JSONArray(f.readText())
+            val list = mutableListOf<BookMeta>()
+            for (i in 0 until arr.length()) {
+                val o = arr.getJSONObject(i)
+                list.add(
+                    BookMeta(
+                        fileName = o.getString("fileName"),
+                        title = o.optString("title", o.getString("fileName")),
+                        pillar = o.optString("pillar", "General"),
+                        contentHash = o.optString("contentHash", ""),
+                        status = o.optString("status", "approved"),
+                        ratingSum = o.optInt("ratingSum", 0),
+                        ratingCount = o.optInt("ratingCount", 0),
+                        bookLevel = o.optInt("bookLevel", 1)
+                    )
+                )
+            }
+            list.sortedByDescending { it.averageRating }
+        } catch (e: Exception) {
+            emptyList()
+        }
+    }
+
+    private fun saveBooksForProfile(profileId: String, books: List<BookMeta>) {
         val arr = JSONArray()
         books.forEach { b ->
             arr.put(JSONObject().apply {
                 put("fileName", b.fileName)
                 put("title", b.title)
                 put("pillar", b.pillar)
-                put("totalRatingSum", b.totalRatingSum)
-                put("ratingCount", b.ratingCount)
-                put("weightedScore", b.weightedScore)
                 put("contentHash", b.contentHash)
                 put("status", b.status)
-                put("submittedAt", b.submittedAt)
+                put("ratingSum", b.ratingSum)
+                put("ratingCount", b.ratingCount)
+                put("bookLevel", b.safeLevel)
             })
         }
-        prefs.edit().putString(getBooksMetaKey(profileId), arr.toString()).apply()
+        getBooksMetaFile(profileId).writeText(arr.toString())
     }
 
     fun addBookToProfile(
         profileId: String,
         fileName: String,
         content: String,
-        pillar: String = "General",
-        contentHash: String = "",
-        status: String = "approved"
+        pillar: String,
+        contentHash: String,
+        status: String = "approved",
+        bookLevel: Int = 1
     ) {
-        val safeName = fileName.replace("[^a-zA-Z0-9._-]".toRegex(), "_")
-        val file = File(getProfileBooksDir(profileId), safeName)
-        file.writeText(content)
-
-        val books = getBooksForProfile(profileId)
-        val title = safeName.removeSuffix(".txt").removeSuffix(".md").replace("_", " ")
-        if (books.none { it.fileName == safeName }) {
-            books.add(
-                LocalBook(
-                    fileName = safeName,
-                    title = title,
-                    pillar = pillar,
-                    contentHash = contentHash,
-                    status = status,
-                    submittedAt = System.currentTimeMillis()
-                )
-            )
-            saveBooksForProfile(profileId, books)
+        val dir = getProfileBooksDir(profileId)
+        val outFile = File(dir, "$fileName.txt")
+        if (!content.startsWith("PDF_FILE:")) {
+            outFile.writeText(content)
+        } else {
+            outFile.writeText(content)
         }
-    }
 
-    fun deleteBookFromProfile(profileId: String, fileName: String) {
-        val books = getBooksForProfile(profileId)
-        books.removeAll { it.fileName == fileName }
-        saveBooksForProfile(profileId, books)
-        val file = File(getProfileBooksDir(profileId), fileName)
-        if (file.exists()) file.delete()
+        val current = getBooksForProfile(profileId).toMutableList()
+        current.removeAll { it.fileName == fileName }
+        val cleanTitle = fileName.substringBeforeLast(".").replace("_", " ")
+        current.add(
+            BookMeta(
+                fileName = fileName,
+                title = cleanTitle,
+                pillar = pillar,
+                contentHash = contentHash,
+                status = status,
+                bookLevel = bookLevel.coerceIn(1, 12)
+            )
+        )
+        saveBooksForProfile(profileId, current)
     }
 
     fun readBookContent(profileId: String, fileName: String): String {
-        val file = File(getProfileBooksDir(profileId), fileName)
-        return if (file.exists()) file.readText() else ""
+        val f = File(getProfileBooksDir(profileId), "$fileName.txt")
+        return if (f.exists()) f.readText() else ""
     }
 
-    // --- XP-Weighted Rating System ---
+    fun deleteBookFromProfile(profileId: String, fileName: String) {
+        val f = File(getProfileBooksDir(profileId), "$fileName.txt")
+        if (f.exists()) f.delete()
+        val rawPdf = File(getProfileBooksDir(profileId), fileName)
+        if (rawPdf.exists()) rawPdf.delete()
+        val current = getBooksForProfile(profileId).filterNot { it.fileName == fileName }
+        saveBooksForProfile(profileId, current)
+    }
+
     fun rateBook(profile: UserProfile, fileName: String, stars: Int) {
-        val books = getBooksForProfile(profile.id)
-        val idx = books.indexOfFirst { it.fileName == fileName }
-        if (idx != -1) {
-            val old = books[idx]
-            val weight = 1.0 + (profile.level * 0.25)
-            val newSum = old.totalRatingSum + stars
-            val newCount = old.ratingCount + 1
-            val newWeighted = ((old.weightedScore * old.ratingCount) + (stars * weight)) / newCount
-            books[idx] = old.copy(
-                totalRatingSum = newSum,
-                ratingCount = newCount,
-                weightedScore = newWeighted
-            )
-            saveBooksForProfile(profile.id, books)
-        }
+        val current = getBooksForProfile(profile.id).toMutableList()
+        val b = current.firstOrNull { it.fileName == fileName } ?: return
+        val weight = if (profile.isVerifiedContributor) 2 else 1
+        b.ratingSum += (stars * weight)
+        b.ratingCount += weight
+        saveBooksForProfile(profile.id, current)
     }
 
-    // --- Master .rodiya Backup & Restore (All Profiles) ---
+    // ================= .RODIYA MASTER BACKUP =================
     fun exportAllProfilesToRodiya(): File {
         val root = JSONObject()
-        root.put("version", 1)
-        root.put("app", "RodiyaBuddy")
-        root.put("activeProfileId", getActiveProfileId())
-        root.put("themeIndex", getThemeIndex())
-        root.put("fontSize", getFontSize().toDouble())
-
-        val profilesArr = JSONArray()
+        val arr = JSONArray()
         getProfiles().forEach { p ->
-            val pObj = JSONObject().apply {
+            arr.put(JSONObject().apply {
                 put("id", p.id)
                 put("name", p.name)
                 put("xp", p.xp)
                 put("streakDays", p.streakDays)
-                put("minutesToday", p.minutesToday)
-                put("lastWpm", p.lastWpm)
-                put("lastDate", p.lastDate)
                 put("lastReadDate", p.lastReadDate)
-                put("recoveryPhrase", p.recoveryPhrase)
-            }
-            val booksMeta = JSONArray()
-            getBooksForProfile(p.id).forEach { b ->
-                booksMeta.put(JSONObject().apply {
-                    put("fileName", b.fileName)
-                    put("title", b.title)
-                    put("pillar", b.pillar)
-                    put("totalRatingSum", b.totalRatingSum)
-                    put("ratingCount", b.ratingCount)
-                    put("weightedScore", b.weightedScore)
-                    put("contentHash", b.contentHash)
-                    put("status", b.status)
-                    put("submittedAt", b.submittedAt)
-                })
-            }
-            pObj.put("books", booksMeta)
-            profilesArr.put(pObj)
+                put("lastWpm", p.lastWpm)
+                put("minutesToday", p.minutesToday)
+                put("dob", p.dob)
+                put("userClass", p.userClass)
+                put("mobile", p.mobile)
+                put("isSetupDone", p.isSetupDone)
+            })
         }
-        root.put("profiles", profilesArr)
+        root.put("profiles", arr)
+        root.put("activeId", getActiveProfileId())
 
-        val downloadsDir = File(
+        val dlDir = File(
             Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
             "RodiyaBuddy"
         )
-        if (!downloadsDir.exists()) downloadsDir.mkdirs()
-        val backupFile = File(downloadsDir, "RodiyaBuddy_Backup.rodiya")
-        backupFile.writeText(root.toString(2))
-        return backupFile
+        if (!dlDir.exists()) dlDir.mkdirs()
+        val file = File(dlDir, "RodiyaBackup_${System.currentTimeMillis()}.rodiya")
+        file.writeText(root.toString(2))
+        return file
     }
 
-    fun restoreAllProfilesFromRodiya(jsonText: String): Boolean {
+    fun restoreAllProfilesFromRodiya(rawJson: String): Boolean {
         return try {
-            val root = JSONObject(jsonText)
-            if (root.optString("app") != "RodiyaBuddy") return false
+            val root = JSONObject(rawJson)
             val arr = root.getJSONArray("profiles")
-            val restoredProfiles = mutableListOf<UserProfile>()
-            for (i in 0 until arr.length()) {
-                val o = arr.getJSONObject(i)
-                val p = UserProfile(
-                    id = o.getString("id"),
-                    name = o.getString("name"),
-                    xp = o.optInt("xp", 0),
-                    streakDays = o.optInt("streakDays", 0),
-                    minutesToday = o.optInt("minutesToday", 0),
-                    lastWpm = o.optInt("lastWpm", 0),
-                    lastDate = o.optString("lastDate", todayStr()),
-                    lastReadDate = o.optString("lastReadDate", ""),
-                    recoveryPhrase = o.optString("recoveryPhrase", generateRecoveryPhrase())
-                )
-                restoredProfiles.add(p)
-
-                val booksArr = o.optJSONArray("books")
-                if (booksArr != null) {
-                    val books = mutableListOf<LocalBook>()
-                    for (j in 0 until booksArr.length()) {
-                        val b = booksArr.getJSONObject(j)
-                        books.add(
-                            LocalBook(
-                                fileName = b.getString("fileName"),
-                                title = b.getString("title"),
-                                pillar = b.optString("pillar", "General"),
-                                totalRatingSum = b.optDouble("totalRatingSum", 0.0),
-                                ratingCount = b.optInt("ratingCount", 0),
-                                weightedScore = b.optDouble("weightedScore", 0.0),
-                                contentHash = b.optString("contentHash", ""),
-                                status = b.optString("status", "approved"),
-                                submittedAt = b.optLong("submittedAt", 0L)
-                            )
-                        )
-                    }
-                    saveBooksForProfile(p.id, books)
-                }
-            }
-            if (restoredProfiles.isNotEmpty()) {
-                saveProfiles(restoredProfiles)
-                setActiveProfileId(root.optString("activeProfileId", restoredProfiles.first().id))
-                setThemeIndex(root.optInt("themeIndex", 0))
-                setFontSize(root.optDouble("fontSize", 16.0).toFloat())
-                true
-            } else {
-                false
-            }
+            prefs.edit().putString("profiles_json", arr.toString()).apply()
+            val activeId = root.optString("activeId", "")
+            if (activeId.isNotEmpty()) setActiveProfileId(activeId)
+            true
         } catch (e: Exception) {
             false
         }
