@@ -54,7 +54,10 @@ class MainActivity : AppCompatActivity() {
     private val PICK_BOOK_CODE = 201
     private val PICK_RESTORE_CODE = 202
     private val PICK_DICT_CODE = 203
+    private val PICK_ONLINE_BOOK_CODE = 204
     private val BT_PERMISSION_CODE = 301
+
+    private var pendingOnlinePublishIsAdmin = false
 
     private lateinit var storage: StorageManager
     private lateinit var dictionary: OfflineDictionary
@@ -215,18 +218,21 @@ class MainActivity : AppCompatActivity() {
                         openTempBookInReader(fileName.removeSuffix(".txt"), content)
                     }
                 } else {
-                    storage.addBookToProfile(
-                        p.id,
-                        fileName.removeSuffix(".txt"),
-                        content,
-                        localSubjects.last(),
-                        infoHash,
-                        "approved",
-                        selectedOnlineLevel
-                    )
                     runOnUiThread {
-                        Toast.makeText(this@MainActivity, "DHT Download Saved: $fileName", Toast.LENGTH_LONG).show()
-                        renderUI()
+                        Toast.makeText(this@MainActivity, "Download complete! Ab Subject & Level chunein", Toast.LENGTH_SHORT).show()
+                        showSubjectAndLevelDialog { chosenSubject, chosenLevel ->
+                            storage.addBookToProfile(
+                                p.id,
+                                fileName.removeSuffix(".txt"),
+                                content,
+                                chosenSubject,
+                                infoHash,
+                                "approved",
+                                chosenLevel
+                            )
+                            Toast.makeText(this@MainActivity, "Saved to $chosenSubject • L$chosenLevel", Toast.LENGTH_SHORT).show()
+                            renderUI()
+                        }
                     }
                 }
             }
@@ -738,8 +744,15 @@ class MainActivity : AppCompatActivity() {
                 card.addView(pillButton("⬇ Download Offline", cardHex, accentHex, accentHex) {
                     OnlineSyncManager.downloadBookText(entry.rawUrl) { ok, text, err ->
                         runOnUiThread {
-                            if (ok) { storage.addBookToProfile(profile.id, entry.fileName, text, localSubjects.last(), entry.contentHash, "approved", selectedOnlineLevel); Toast.makeText(this@MainActivity, "Saved to Other / General!", Toast.LENGTH_SHORT).show() }
-                            else Toast.makeText(this@MainActivity, "Error: $err", Toast.LENGTH_SHORT).show()
+                            if (ok) {
+                                showSubjectAndLevelDialog { chosenSubject, chosenLevel ->
+                                    storage.addBookToProfile(profile.id, entry.fileName, text, chosenSubject, entry.contentHash, "approved", chosenLevel)
+                                    Toast.makeText(this@MainActivity, "Saved to $chosenSubject • L$chosenLevel", Toast.LENGTH_SHORT).show()
+                                    renderUI()
+                                }
+                            } else {
+                                Toast.makeText(this@MainActivity, "Error: $err", Toast.LENGTH_SHORT).show()
+                            }
                         }
                     }
                 })
@@ -808,38 +821,135 @@ class MainActivity : AppCompatActivity() {
         } else { Toast.makeText(this, "Reported locally — Admin sync par review hoga", Toast.LENGTH_SHORT).show() }
     }
 
+    // ================= ONLINE PUBLISH: 2 OPTIONS + PILLAR & LEVEL PICKER =================
     private fun showPublishOnlineDialog(isAdmin: Boolean) {
-        val profile = storage.getActiveProfile()
-        val books = storage.getBooksForProfile(profile.id)
-        if (books.isEmpty()) { Toast.makeText(this, "Pehle offline ek book import karein!", Toast.LENGTH_SHORT).show(); return }
-        val titles = books.map { "${it.title} (L${it.safeLevel})" }.toTypedArray()
-        AlertDialog.Builder(this).setTitle("Create Magnet & Publish").setItems(titles) { _, which ->
-            val book = books[which]
-            val bookFile = File(storage.getProfileBooksDir(profile.id), "${book.fileName}.txt")
-            Toast.makeText(this, "Creating Magnet link...", Toast.LENGTH_SHORT).show()
-
-            torrentNode.createMagnetForFile(bookFile) { magnetUri, infoHash ->
-                runOnUiThread {
-                    val json = onlineIndexJson ?: JSONObject().apply { put("books", JSONArray()); put("blockedHashes", JSONArray()) }
-                    val arr = json.optJSONArray("books") ?: JSONArray()
-                    arr.put(JSONObject().apply {
-                        put("id", "book_${System.currentTimeMillis()}"); put("title", book.title)
-                        put("pillar", pillarList.firstOrNull { it.equals(book.pillar, ignoreCase = true) } ?: pillarList.last())
-                        put("fileName", book.fileName); put("rawUrl", magnetUri)
-                        put("contentHash", infoHash.ifBlank { book.contentHash })
-                        put("status", if (isAdmin) "approved" else "pending"); put("authorKey", profile.name)
-                        put("submittedAt", System.currentTimeMillis()); put("senderXp", profile.xp); put("bookLevel", book.safeLevel)
-                        put("ratingSum", 0); put("ratingCount", 0); put("reportCount", 0)
-                    })
-                    json.put("books", arr)
-                    if (OnlineSyncManager.getAdminToken(this).isNotEmpty()) {
-                        OnlineSyncManager.updateIndexOnGitHub(this, json, onlineIndexSha, "Publish Magnet ${book.title}") { ok, res ->
-                            runOnUiThread { Toast.makeText(this@MainActivity, res, Toast.LENGTH_LONG).show(); if (ok) { onlineBooks = OnlineSyncManager.parseBooks(json); renderUI() } }
+        val options = arrayOf(
+            "📚 Offline Books mein se chunein",
+            "📁 Mobile Storage se chunein (TXT / PDF / EPUB)"
+        )
+        AlertDialog.Builder(this)
+            .setTitle("Online Publish — Book kahan se lein?")
+            .setItems(options) { _, which ->
+                if (which == 0) {
+                    val profile = storage.getActiveProfile()
+                    val books = storage.getBooksForProfile(profile.id)
+                    if (books.isEmpty()) {
+                        Toast.makeText(this, "Pehle offline ek book import karein!", Toast.LENGTH_SHORT).show()
+                        return@setItems
+                    }
+                    val titles = books.map { "${it.title} (${it.pillar} • L${it.safeLevel})" }.toTypedArray()
+                    AlertDialog.Builder(this)
+                        .setTitle("Select Offline Book")
+                        .setItems(titles) { _, bIdx ->
+                            val book = books[bIdx]
+                            val bookFile = File(storage.getProfileBooksDir(profile.id), "${book.fileName}.txt")
+                            val realFile = if (bookFile.exists()) bookFile else File(storage.getProfileBooksDir(profile.id), book.fileName)
+                            showOnlinePillarAndLevelDialog(book.title) { chosenTitle, chosenPillar, chosenLevel ->
+                                publishFileWithMagnet(realFile, chosenTitle, book.fileName, chosenPillar, chosenLevel, book.contentHash, isAdmin)
+                            }
                         }
-                    } else Toast.makeText(this, "Magnet created locally! Admin token par sync hoga.", Toast.LENGTH_LONG).show()
+                        .setNegativeButton("Cancel", null)
+                        .show()
+                } else {
+                    pendingOnlinePublishIsAdmin = isAdmin
+                    startActivityForResult(
+                        Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                            addCategory(Intent.CATEGORY_OPENABLE)
+                            type = "*/*"
+                            putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("text/*", "application/pdf", "application/epub+zip"))
+                        },
+                        PICK_ONLINE_BOOK_CODE
+                    )
                 }
             }
-        }.setNegativeButton("Cancel", null).show()
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun showOnlinePillarAndLevelDialog(
+        defaultTitle: String,
+        onSelected: (title: String, pillar: String, level: Int) -> Unit
+    ) {
+        val l = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(40, 20, 40, 10) }
+        val titleInput = EditText(this).apply {
+            hint = "Book Title"
+            setText(defaultTitle)
+        }
+        val pillarSpinner = Spinner(this).apply {
+            adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, pillarList)
+        }
+        val levelSpinner = Spinner(this).apply {
+            adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, (1..12).map { "Level $it" })
+        }
+        l.addView(TextView(this).apply { text = "Book Title:" })
+        l.addView(titleInput)
+        l.addView(TextView(this).apply { text = "Online Pillar (Category):"; setPadding(0, 16, 0, 0) })
+        l.addView(pillarSpinner)
+        l.addView(TextView(this).apply { text = "Online Level (1–12):"; setPadding(0, 16, 0, 0) })
+        l.addView(levelSpinner)
+
+        AlertDialog.Builder(this)
+            .setTitle("Online Library mein kahan rakhein?")
+            .setView(l)
+            .setPositiveButton("Publish (Magnet)") { _, _ ->
+                val finalTitle = titleInput.text.toString().trim().ifEmpty { defaultTitle }
+                onSelected(finalTitle, pillarList[pillarSpinner.selectedItemPosition], levelSpinner.selectedItemPosition + 1)
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun publishFileWithMagnet(
+        bookFile: File,
+        title: String,
+        fileName: String,
+        pillar: String,
+        level: Int,
+        fallbackHash: String,
+        isAdmin: Boolean
+    ) {
+        val profile = storage.getActiveProfile()
+        Toast.makeText(this, "Creating Magnet link...", Toast.LENGTH_SHORT).show()
+
+        torrentNode.createMagnetForFile(bookFile) { magnetUri, infoHash ->
+            runOnUiThread {
+                val json = onlineIndexJson ?: JSONObject().apply {
+                    put("books", JSONArray())
+                    put("blockedHashes", JSONArray())
+                }
+                val arr = json.optJSONArray("books") ?: JSONArray()
+                arr.put(JSONObject().apply {
+                    put("id", "book_${System.currentTimeMillis()}")
+                    put("title", title)
+                    put("pillar", pillar)
+                    put("fileName", fileName)
+                    put("rawUrl", magnetUri)
+                    put("contentHash", infoHash.ifBlank { fallbackHash })
+                    put("status", if (isAdmin) "approved" else "pending")
+                    put("authorKey", profile.name)
+                    put("submittedAt", System.currentTimeMillis())
+                    put("senderXp", profile.xp)
+                    put("bookLevel", level)
+                    put("ratingSum", 0)
+                    put("ratingCount", 0)
+                    put("reportCount", 0)
+                })
+                json.put("books", arr)
+                if (OnlineSyncManager.getAdminToken(this).isNotEmpty()) {
+                    OnlineSyncManager.updateIndexOnGitHub(this, json, onlineIndexSha, "Publish Magnet $title") { ok, res ->
+                        runOnUiThread {
+                            Toast.makeText(this@MainActivity, res, Toast.LENGTH_LONG).show()
+                            if (ok) {
+                                onlineBooks = OnlineSyncManager.parseBooks(json)
+                                renderUI()
+                            }
+                        }
+                    }
+                } else {
+                    Toast.makeText(this, "Magnet created locally! Admin token par sync hoga.", Toast.LENGTH_LONG).show()
+                }
+            }
+        }
     }
 
     // ================= ADMIN PAGE (3 TABS: PENDING / REPORTED / LIVE) =================
@@ -1056,6 +1166,35 @@ class MainActivity : AppCompatActivity() {
                             else -> { val content = contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() } ?: ""; if (content.isNotBlank()) storage.addBookToProfile(profile.id, fileName, content, chosenSubject, p2p.sha256(content), "approved", chosenLevel) }
                         }
                         renderUI()
+                    }
+                }
+                PICK_ONLINE_BOOK_CODE -> {
+                    val fileName = getFileName(uri) ?: "OnlineBook_${System.currentTimeMillis()}.txt"
+                    val lower = fileName.lowercase()
+                    val tempDir = File(filesDir, "online_uploads").apply { if (!exists()) mkdirs() }
+                    val outFile = File(tempDir, fileName)
+                    val hash = when {
+                        lower.endsWith(".epub") -> {
+                            val text = BookParser.extractEpubText(this, uri)
+                            outFile.writeText(text)
+                            p2p.sha256(text)
+                        }
+                        lower.endsWith(".pdf") -> {
+                            val saved = BookParser.copyPdfToProfile(this, uri, tempDir, fileName)
+                            if (saved != null) p2p.sha256(fileName) else ""
+                        }
+                        else -> {
+                            val content = contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() } ?: ""
+                            if (content.isNotBlank()) outFile.writeText(content)
+                            p2p.sha256(content)
+                        }
+                    }
+                    if (!outFile.exists()) {
+                        Toast.makeText(this, "File read nahi ho saki", Toast.LENGTH_SHORT).show()
+                        return
+                    }
+                    showOnlinePillarAndLevelDialog(fileName.substringBeforeLast(".")) { chosenTitle, chosenPillar, chosenLevel ->
+                        publishFileWithMagnet(outFile, chosenTitle, fileName, chosenPillar, chosenLevel, hash, pendingOnlinePublishIsAdmin)
                     }
                 }
                 PICK_DICT_CODE -> { val content = contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() } ?: ""; Toast.makeText(this, "${dictionary.importFromText(content)} words imported!", Toast.LENGTH_LONG).show(); renderUI() }
