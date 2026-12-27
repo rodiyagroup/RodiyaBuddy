@@ -18,12 +18,18 @@ data class UserProfile(
     var dob: String = "",
     var userClass: String = "",
     var mobile: String = "",
-    var isSetupDone: Boolean = false
+    var isSetupDone: Boolean = false,
+    var isNodeActive: Boolean = false,
+    var nodePoints: Int = 0,
+    var nodeMinutesToday: Int = 0,
+    var nodeLastStartTime: Long = 0L,
+    var isVisibleLocally: Boolean = true
 ) {
     // 1 se 12 tak capped level (har 500 XP par 1 level)
     val level: Int get() = ((xp / 500) + 1).coerceIn(1, 12)
     val xpInLevel: Int get() = if (level >= 12) 500 else (xp % 500)
     val isVerifiedContributor: Boolean get() = xp >= 500
+    val hasDiamondBadge: Boolean get() = nodeMinutesToday >= 60
 }
 
 data class BookMeta(
@@ -79,7 +85,12 @@ class StorageManager(private val context: Context) {
                     dob = o.optString("dob", ""),
                     userClass = o.optString("userClass", ""),
                     mobile = o.optString("mobile", ""),
-                    isSetupDone = o.optBoolean("isSetupDone", true)
+                    isSetupDone = o.optBoolean("isSetupDone", true),
+                    isNodeActive = o.optBoolean("isNodeActive", false),
+                    nodePoints = o.optInt("nodePoints", 0),
+                    nodeMinutesToday = o.optInt("nodeMinutesToday", 0),
+                    nodeLastStartTime = o.optLong("nodeLastStartTime", 0L),
+                    isVisibleLocally = o.optBoolean("isVisibleLocally", true)
                 )
             )
         }
@@ -101,6 +112,11 @@ class StorageManager(private val context: Context) {
                 put("userClass", p.userClass)
                 put("mobile", p.mobile)
                 put("isSetupDone", p.isSetupDone)
+                put("isNodeActive", p.isNodeActive)
+                put("nodePoints", p.nodePoints)
+                put("nodeMinutesToday", p.nodeMinutesToday)
+                put("nodeLastStartTime", p.nodeLastStartTime)
+                put("isVisibleLocally", p.isVisibleLocally)
             })
         }
         prefs.edit().putString("profiles_json", arr.toString()).apply()
@@ -201,7 +217,7 @@ class StorageManager(private val context: Context) {
                     BookMeta(
                         fileName = o.getString("fileName"),
                         title = o.optString("title", o.getString("fileName")),
-                        pillar = o.optString("pillar", "General"),
+                        pillar = o.optString("pillar", "Other / General"),
                         contentHash = o.optString("contentHash", ""),
                         status = o.optString("status", "approved"),
                         ratingSum = o.optInt("ratingSum", 0),
@@ -244,11 +260,7 @@ class StorageManager(private val context: Context) {
     ) {
         val dir = getProfileBooksDir(profileId)
         val outFile = File(dir, "$fileName.txt")
-        if (!content.startsWith("PDF_FILE:")) {
-            outFile.writeText(content)
-        } else {
-            outFile.writeText(content)
-        }
+        outFile.writeText(content)
 
         val current = getBooksForProfile(profileId).toMutableList()
         current.removeAll { it.fileName == fileName }
@@ -306,6 +318,11 @@ class StorageManager(private val context: Context) {
                 put("userClass", p.userClass)
                 put("mobile", p.mobile)
                 put("isSetupDone", p.isSetupDone)
+                put("isNodeActive", p.isNodeActive)
+                put("nodePoints", p.nodePoints)
+                put("nodeMinutesToday", p.nodeMinutesToday)
+                put("nodeLastStartTime", p.nodeLastStartTime)
+                put("isVisibleLocally", p.isVisibleLocally)
             })
         }
         root.put("profiles", arr)
