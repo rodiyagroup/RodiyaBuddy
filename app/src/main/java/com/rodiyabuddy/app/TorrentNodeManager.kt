@@ -30,7 +30,7 @@ class TorrentNodeManager(private val context: Context) {
             if (alert is TorrentFinishedAlert) {
                 try {
                     val handle = alert.handle()
-                    val name = handle.name()
+                    val name = handle.name
                     val hash = handle.infoHash().toHex()
                     val savePath = handle.savePath()
                     if (name.isNotBlank()) {
