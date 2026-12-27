@@ -864,9 +864,9 @@ class MainActivity : AppCompatActivity() {
             setOnClickListener {
                 try {
                     val file = storage.exportAllProfilesToRodiya()
-                    Toast.makeText(this, "Saved: Downloads/RodiyaBuddy/${file.name}", Toast.LENGTH_LONG).show()
+                    Toast.makeText(this@MainActivity, "Saved: Downloads/RodiyaBuddy/${file.name}", Toast.LENGTH_LONG).show()
                 } catch (e: Exception) {
-                    Toast.makeText(this, "Backup error: ${e.message}", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(this@MainActivity, "Backup error: ${e.message}", Toast.LENGTH_SHORT).show()
                 }
             }
         })
