@@ -1,0 +1,38 @@
+{
+  "app_name": "RodiyaBuddy",
+  "version": "1.0.0",
+  "reader_settings": {
+    "idle_pause_seconds": 90,
+    "eye_care_interval_minutes": 20,
+    "themes": [
+      { "id": "sepia", "name": "Warm Paper (Sepia)", "bg": "#F4ECD8", "text": "#3B3226" },
+      { "id": "amoled", "name": "AMOLED Dark", "bg": "#000000", "text": "#D1D5DB" },
+      { "id": "soft_grey", "name": "Soft Slate", "bg": "#2B2B2B", "text": "#E5E7EB" },
+      { "id": "e_ink", "name": "E-Ink Classic", "bg": "#F8F8F8", "text": "#111111" }
+    ]
+  },
+  "xp_rules": {
+    "per_10_min_active_reading": 10,
+    "book_100_percent_complete": 100,
+    "quiz_pass_bonus": 50,
+    "streak_7_days_bonus": 75,
+    "dictionary_lookup_and_note": 5,
+    "min_read_percent_to_rate_book": 80
+  },
+  "levels": [
+    { "level": 1, "rank": "Starter Reader", "min_xp": 0, "min_books": 0 },
+    { "level": 2, "rank": "Focused Learner", "min_xp": 500, "min_books": 2 },
+    { "level": 3, "rank": "Book Explorer", "min_xp": 1500, "min_books": 5 },
+    { "level": 4, "rank": "Knowledge Master", "min_xp": 5000, "min_books": 15 }
+  ],
+  "pillars": [
+    { "id": 1, "name": "Languages & Literature", "books": [] },
+    { "id": 2, "name": "Mathematics & Logic", "books": [] },
+    { "id": 3, "name": "Natural Sciences", "books": [] },
+    { "id": 4, "name": "Social Sciences & Humanities", "books": [] },
+    { "id": 5, "name": "Technology & Engineering", "books": [] },
+    { "id": 6, "name": "Arts, Design & Creativity", "books": [] },
+    { "id": 7, "name": "Health & Life Skills", "books": [] },
+    { "id": 8, "name": "Philosophy & Ethics", "books": [] }
+  ]
+}
