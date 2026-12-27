@@ -1,10 +1,14 @@
 package com.rodiyabuddy.app
 
 import android.content.Context
+import org.libtorrent4j.AlertListener
 import org.libtorrent4j.SessionManager
 import org.libtorrent4j.SessionParams
 import org.libtorrent4j.SettingsPack
 import org.libtorrent4j.TorrentInfo
+import org.libtorrent4j.alerts.Alert
+import org.libtorrent4j.alerts.AlertType
+import org.libtorrent4j.alerts.TorrentFinishedAlert
 import org.libtorrent4j.swig.settings_pack
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -16,14 +20,42 @@ class TorrentNodeManager(private val context: Context) {
     private var isNodeRunning = false
     private val torrentsDir = File(context.filesDir, "torrents").apply { if (!exists()) mkdirs() }
 
+    // Download complete hone par book auto-register ya online-read kholne ke liye
+    private var onDownloadFinishedCallback: ((fileName: String, infoHash: String, savePath: String) -> Unit)? = null
+
+    private val alertListener = object : AlertListener {
+        override fun types(): IntArray = intArrayOf(AlertType.TORRENT_FINISHED.swig())
+
+        override fun alert(alert: Alert<*>) {
+            if (alert is TorrentFinishedAlert) {
+                try {
+                    val handle = alert.handle()
+                    val name = handle.name()
+                    val hash = handle.infoHash().toHex()
+                    val savePath = handle.savePath()
+                    if (name.isNotBlank()) {
+                        onDownloadFinishedCallback?.invoke(name, hash, savePath)
+                    }
+                } catch (_: Exception) {}
+            }
+        }
+    }
+
     // 1. Online Node ON — Real DHT + BitTorrent Session Start
-    fun startNode(onStatus: (String) -> Unit) {
+    fun startNode(
+        onDownloadFinished: ((fileName: String, infoHash: String, savePath: String) -> Unit)? = null,
+        onStatus: (String) -> Unit
+    ) {
+        if (onDownloadFinished != null) {
+            onDownloadFinishedCallback = onDownloadFinished
+        }
         if (isNodeRunning) {
             onStatus("Online Node: Already Running (DHT Active)")
             return
         }
         Thread {
             try {
+                session.addListener(alertListener)
                 val sp = SettingsPack().apply {
                     setBoolean(settings_pack.bool_types.enable_dht.swigValue(), true)
                     setBoolean(settings_pack.bool_types.enable_lsd.swigValue(), true)
@@ -36,7 +68,6 @@ class TorrentNodeManager(private val context: Context) {
                 isNodeRunning = true
                 onStatus("Online Node: ON (DHT Active • Seeding Ready)")
 
-                // Pehle se bane hue saare .torrent files ko automatically seed par lagayein
                 torrentsDir.listFiles { f -> f.extension == "torrent" }?.forEach { tFile ->
                     try {
                         val ti = TorrentInfo(tFile)
@@ -54,6 +85,7 @@ class TorrentNodeManager(private val context: Context) {
     fun stopNode(onStatus: (String) -> Unit) {
         Thread {
             try {
+                session.removeListener(alertListener)
                 session.stop()
             } catch (_: Exception) {}
             isNodeRunning = false
@@ -135,7 +167,6 @@ class TorrentNodeManager(private val context: Context) {
             out.write(b)
         }
 
-        // Bencoded root dict: { "info": { "length", "name", "piece length", "pieces" } }
         out.write('d'.code)
         writeString("info")
         out.write('d'.code)
@@ -154,8 +185,8 @@ class TorrentNodeManager(private val context: Context) {
         out.write("${piecesBytes.size}:".toByteArray(Charsets.UTF_8))
         out.write(piecesBytes)
 
-        out.write('e'.code) // end info dict
-        out.write('e'.code) // end root dict
+        out.write('e'.code)
+        out.write('e'.code)
         return out.toByteArray()
     }
 }

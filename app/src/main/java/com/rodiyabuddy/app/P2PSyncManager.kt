@@ -66,7 +66,7 @@ class P2PSyncManager(private val context: Context) {
         }
     }
 
-    // ================= WI-FI / HOTSPOT RECEIVER + PROFILE BROADCAST =================
+    // ================= WI-FI / HOTSPOT RECEIVER + SHOW/HIDE BROADCAST =================
     fun goOnlineWifi(
         profile: UserProfile,
         onReceiveBook: (JSONObject) -> Unit,
@@ -74,45 +74,45 @@ class P2PSyncManager(private val context: Context) {
         onStatus: (String) -> Unit
     ) {
         if (isWifiRunning) {
-            onStatus("Already Online on Wi-Fi")
+            onStatus("Local Wi-Fi: Already ON")
             return
         }
         isWifiRunning = true
 
-        // 1. Start TCP Socket Server
         Thread {
             try {
                 serverSocket = ServerSocket(PORT)
-                onStatus("Online: ${profile.name} (L${profile.level}) visible nearby")
+                val visText = if (profile.isVisibleLocally) "visible nearby" else "hidden locally"
+                onStatus("Local Wi-Fi: ON • ${profile.name} ($visText)")
                 while (isWifiRunning) {
                     val client = serverSocket?.accept() ?: break
                     handleIncomingSocket(client, onReceiveBook)
                 }
             } catch (e: Exception) {
-                if (isWifiRunning) onStatus("Wi-Fi server error: ${e.message}")
+                if (isWifiRunning) onStatus("Wi-Fi error: ${e.message}")
             }
         }.start()
 
-        // 2. Broadcast Profile Name + Level + XP via NSD
         val safeName = profile.name.replace("_", "-").replace(" ", "-")
         val serviceName = "RB_${safeName}_L${profile.level}_${profile.xp}"
-        val info = NsdServiceInfo().apply {
-            this.serviceName = serviceName
-            this.serviceType = SERVICE_TYPE
-            this.port = PORT
+
+        if (profile.isVisibleLocally) {
+            val info = NsdServiceInfo().apply {
+                this.serviceName = serviceName
+                this.serviceType = SERVICE_TYPE
+                this.port = PORT
+            }
+            registrationListener = object : NsdManager.RegistrationListener {
+                override fun onServiceRegistered(nsdServiceInfo: NsdServiceInfo) {}
+                override fun onRegistrationFailed(serviceInfo: NsdServiceInfo, errorCode: Int) {}
+                override fun onServiceUnregistered(arg0: NsdServiceInfo) {}
+                override fun onUnregistrationFailed(serviceInfo: NsdServiceInfo, errorCode: Int) {}
+            }
+            try {
+                nsdManager.registerService(info, NsdManager.PROTOCOL_DNS_SD, registrationListener)
+            } catch (_: Exception) {}
         }
 
-        registrationListener = object : NsdManager.RegistrationListener {
-            override fun onServiceRegistered(nsdServiceInfo: NsdServiceInfo) {}
-            override fun onRegistrationFailed(serviceInfo: NsdServiceInfo, errorCode: Int) {}
-            override fun onServiceUnregistered(arg0: NsdServiceInfo) {}
-            override fun onUnregistrationFailed(serviceInfo: NsdServiceInfo, errorCode: Int) {}
-        }
-        try {
-            nsdManager.registerService(info, NsdManager.PROTOCOL_DNS_SD, registrationListener)
-        } catch (_: Exception) {}
-
-        // 3. Discover Nearby Profiles automatically (No IP needed!)
         discoveryListener = object : NsdManager.DiscoveryListener {
             override fun onDiscoveryStarted(regType: String) {}
             override fun onServiceFound(service: NsdServiceInfo) {
@@ -140,7 +140,6 @@ class P2PSyncManager(private val context: Context) {
     }
 
     private fun parsePeerName(rawName: String, ip: String, port: Int): NearbyPeer {
-        // Format: RB_Ramveer_L2_650
         return try {
             val parts = rawName.split("_")
             if (parts.size >= 4 && parts[0] == "RB") {
@@ -179,7 +178,7 @@ class P2PSyncManager(private val context: Context) {
                 socket.close()
                 onResult(true, "Sent to ${peer.displayName}!")
             } catch (e: Exception) {
-                onResult(false, "Send failed: ${e.message}")
+                onResult(false, "Wi-Fi send failed: receiver ON karein")
             }
         }.start()
     }
@@ -193,14 +192,14 @@ class P2PSyncManager(private val context: Context) {
             return
         }
         if (isBtRunning) {
-            onStatus("Bluetooth already Online")
+            onStatus("Bluetooth Receiver: Already ON")
             return
         }
         isBtRunning = true
         Thread {
             try {
                 btServerSocket = adapter.listenUsingRfcommWithServiceRecord("RodiyaBuddyBT", BT_UUID)
-                onStatus("Bluetooth Online — ready to receive")
+                onStatus("Bluetooth Receiver: ON (Ready)")
                 while (isBtRunning) {
                     val socket = btServerSocket?.accept() ?: break
                     val reader = BufferedReader(InputStreamReader(socket.inputStream))
@@ -208,10 +207,10 @@ class P2PSyncManager(private val context: Context) {
                     if (!line.isNullOrBlank()) {
                         onReceiveBook(JSONObject(line))
                     }
-                    socket.close()
+                    try { socket.close() } catch (_: Exception) {}
                 }
-            } catch (e: Exception) {
-                if (isBtRunning) onStatus("BT error: ${e.message}")
+            } catch (_: Exception) {
+                if (isBtRunning) onStatus("Bluetooth Receiver: Stopped")
             }
         }.start()
     }
@@ -227,32 +226,41 @@ class P2PSyncManager(private val context: Context) {
     fun sendOverBluetooth(device: BluetoothDevice, payload: JSONObject, onResult: (Boolean, String) -> Unit) {
         Thread {
             var socket: BluetoothSocket? = null
+            var reported = false
             try {
                 socket = device.createRfcommSocketToServiceRecord(BT_UUID)
                 socket.connect()
                 val writer = PrintWriter(socket.outputStream, true)
                 writer.println(payload.toString())
                 writer.flush()
-                socket.close()
-                onResult(true, "Sent via BT to ${device.name ?: "device"}!")
-            } catch (e: Exception) {
+                try { socket.close() } catch (_: Exception) {}
+                reported = true
+                onResult(true, "Sent via Bluetooth to ${device.name ?: "device"}!")
+            } catch (_: Exception) {
                 try { socket?.close() } catch (_: Exception) {}
-                onResult(false, "BT send failed: ${e.message}")
+                if (!reported) {
+                    reported = true
+                    onResult(false, "Receiver device par RodiyaBuddy BT ON karein")
+                }
             }
         }.start()
     }
 
-    // ================= GO OFFLINE =================
+    // ================= STOP ALL =================
     fun stopAll() {
         isWifiRunning = false
         isBtRunning = false
         try { serverSocket?.close() } catch (_: Exception) {}
         try { btServerSocket?.close() } catch (_: Exception) {}
+        serverSocket = null
+        btServerSocket = null
         try {
             registrationListener?.let { nsdManager.unregisterService(it) }
         } catch (_: Exception) {}
         try {
             discoveryListener?.let { nsdManager.stopServiceDiscovery(it) }
         } catch (_: Exception) {}
+        registrationListener = null
+        discoveryListener = null
     }
 }
