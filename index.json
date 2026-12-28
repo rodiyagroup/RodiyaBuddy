@@ -15,6 +15,22 @@
       "ratingSum": 0,
       "ratingCount": 0,
       "reportCount": 1
+    },
+    {
+      "id": "book_1798434807275",
+      "title": "ssc admit chsl",
+      "pillar": "Languages & Literature",
+      "fileName": "ssc admit chsl.pdf",
+      "rawUrl": "magnet:?xt=urn:btih:483212945fc54c547b9a58c1b2accf91f995d790&dn=ssc%20admit%20chsl.pdf",
+      "contentHash": "483212945fc54c547b9a58c1b2accf91f995d790",
+      "status": "approved",
+      "authorKey": "ramveer",
+      "submittedAt": 1798434807275,
+      "senderXp": 0,
+      "bookLevel": 1,
+      "ratingSum": 0,
+      "ratingCount": 0,
+      "reportCount": 0
     }
   ],
   "blockedHashes": [],
