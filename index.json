@@ -31,6 +31,22 @@
       "ratingSum": 0,
       "ratingCount": 0,
       "reportCount": 0
+    },
+    {
+      "id": "book_1798434978903",
+      "title": "E Call Letter",
+      "pillar": "Languages & Literature",
+      "fileName": "E Call Letter.pdf",
+      "rawUrl": "magnet:?xt=urn:btih:8cd9cecd3cb09dec27c301d8de5803114591ea5f&dn=E%20Call%20Letter.pdf",
+      "contentHash": "8cd9cecd3cb09dec27c301d8de5803114591ea5f",
+      "status": "approved",
+      "authorKey": "ramveer",
+      "submittedAt": 1798434978903,
+      "senderXp": 0,
+      "bookLevel": 1,
+      "ratingSum": 0,
+      "ratingCount": 0,
+      "reportCount": 0
     }
   ],
   "blockedHashes": [],
